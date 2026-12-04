@@ -145,6 +145,41 @@ function M.install(T)
     end
   end
 
+  -- FirstGift.lua sends platform and the original table's recharge tier.
+  -- Credit comes from funded voucher-to-gold purchases, not from VIP XP.
+  bind('user.getFirstPayReward',function(args)
+    require('script/module/wonderfulActivity/firstGift/FirstGiftUtil')
+    require('script/module/wonderfulActivity/firstGift/FirstGiftData')
+    local platform=E.int(E.arg(args,1),1,3)
+    assert(platform==FirstGiftData.getPlatformType(),'首充礼包平台不符')
+    local tier=E.int(E.arg(args,2),1,1000000000)
+    FirstGiftData.initData()
+    local reward
+    for index=1,4 do
+      if tonumber(FirstGiftData.getKeyByIndex(index))==tier then
+        reward=FirstGiftData.gettStrRewardsByIndex(index)
+        break
+      end
+    end
+    assert(reward,'原表未配置该首充档位')
+    local s=E.copy(T.state)
+    local info=X.read(s,'user.getChargeInfo',{charge_gold='0',real_charge='0',charge_info={},first_reward_info={}})
+    assert(num(info.real_charge)>=tier,'航海币兑换金币累计未达该档')
+    local claimed=info.first_reward_info or {}
+    assert(not claimed[tostring(tier)] and not claimed[tier],'该档首充礼包已领取')
+    local rows=X.parse(reward)
+    assert(#rows>0,'原表未配置该档奖励')
+    local changes,heroes={},{}
+    for _,v in ipairs(rows)do applyReward(s,E,X,v[1],v[2],v[3],changes,heroes)end
+    claimed[tostring(tier)]=tostring(os.time())
+    info.first_reward_info=claimed
+    X.receipt(s,'user.getFirstPayReward',tier,1)
+    E.commit(T,s,changes)
+    return 'ok',heroes
+  end,function()
+    if IAPData and IAPData.setChargeInfo then IAPData.setChargeInfo(E.copy(T.responses['user.getChargeInfo'].ret))end
+  end)
+
   -- ===== 1. 厨房体力 (supply) =====
   local function ensureSupply(s)
     s.zzWelfareReset = s.zzWelfareReset or {}
@@ -393,11 +428,10 @@ function M.install(T)
     assert(num(info.growup.buy_time) == 0, '已购买成长计划')
     local u = s.responses['user.getUser'].ret
     assert(num(u.vip) >= num(row.need_vip), 'VIP等级不足，无法购买成长计划')
-    local cost = num(row.need_gold)
+    local cost = E.int(row.need_gold, 0, 1000000000)
     local changes = {}
-    if cost > 0 then
-      X.apply(s, { { 3, 0, cost } }, 1, changes, true)
-    end
+    assert(num(u.gold_num) >= cost, '金币不足')
+    u.gold_num = tostring(num(u.gold_num) - cost)
     info.growup.buy_time = tostring(os.time())
     info.welfare.num = tostring(num(info.welfare.num) + 1)
     X.receipt(s, 'growup.buy', 1, 1)
@@ -640,5 +674,289 @@ function M.install(T)
     end
   end
 end
+
+local function installProgressRules(T, deps)
+  local E=require('original/economy')
+  local X=require('original/exchanges')
+  local formation={
+    {'formation.getSquad','openNumByLv','setSquad',6},
+    {'formation.getBench','openBenchByLv','setBench',3},
+    {'formation.getExtra','openFriendByLv','setExtra',20},
+  }
+  local function opened(level,field,cap)
+    require('db/DB_Formation')
+    local row=DB_Formation.getDataById(1)
+    local count=0
+    for gate,n in tostring(row[field]or ''):gmatch('(%d+)|(%d+)')do
+      if level>=tonumber(gate)then count=math.max(count,tonumber(n))end
+    end
+    return math.min(count,cap)
+  end
+  local function slotKey(slots,pos)
+    local zero=rawget(slots,0)~=nil or rawget(slots,'0')~=nil
+    local key=zero and pos or pos+1
+    if rawget(slots,key)~=nil then return key end
+    if rawget(slots,tostring(key))~=nil or (rawget(slots,1)==nil and rawget(slots,0)==nil and next(slots)~=nil)then return tostring(key)end
+    return key
+  end
+  local function syncFormationSlots(state)
+    local rs=state.responses
+    local level=num(rs['user.getUser'].ret.level)
+    local changed={}
+    for _,spec in ipairs(formation)do
+      local reply=rs[spec[1]]
+      local slots=reply and reply.ret
+      if type(slots)=='table'then
+        for pos=0,opened(level,spec[2],spec[4])-1 do
+          local key=slotKey(slots,pos)
+          if tonumber(slots[key])==-1 then slots[key]='0';changed[spec[3]]=slots end
+        end
+      end
+    end
+    return changed
+  end
+  local function refreshFormation(changed)
+    if not T.homeReady or not DataCache then return end
+    for setter,slots in pairs(changed)do
+      if type(DataCache[setter])=='function'then DataCache[setter](E.copy(slots))end
+    end
+  end
+  local function listSwitches(state,initial)
+    local list=deps.switches(state)
+    local old=state.responses['switch.getSwitchList']
+    local have={}
+    for _,id in ipairs(old and old.ret or {})do have[tonumber(id)]=true end
+    local update,openedIds={},{}
+    -- Keep already-opened nodes in the same save. Initial migration removes
+    -- retired switches and filters the level-265 capture.
+    local final={}
+    for _,id in ipairs(list)do
+      local n=tonumber(id)
+      if n then
+        final[n]=true;update[#update+1]=id
+        if not initial and not have[n]then openedIds[#openedIds+1]=n end
+      end
+    end
+    if not initial then
+      local level=num(state.responses['user.getUser'].ret.level)
+      for _,id in ipairs(old and old.ret or {})do
+        local n=tonumber(id)
+        if n and not final[n] and T.localSwitchOpen(n,level)then update[#update+1]=id end
+      end
+    end
+    state.responses['switch.getSwitchList']={err='ok',ret=update}
+    return openedIds
+  end
+  local function notify(ids)
+    if not T.homeReady then return end
+    for _,id in ipairs(ids)do
+      if not (SwitchModel and SwitchModel.getSwitchOpenState and SwitchModel.getSwitchOpenState(id))then
+        if T.push and T.push['push.switch.newSwitch'] then
+          T.emit('push.switch.newSwitch',{err='ok',ret={newSwitchId=tostring(id)}})
+        elseif SwitchModel and SwitchModel.addNewSwitchNode then
+          SwitchModel.addNewSwitchNode(id)
+        end
+      end
+    end
+  end
+  local function dayKey(now)return math.floor(((now or os.time())+8*3600)/86400)end
+  local function vipSend(state)
+    local current=dayKey()
+    local user=state.responses['user.getUser'].ret
+    local data=state.localVipSend
+    local saved=state.responses['vipsend.getVipSendInfo'] and state.responses['vipsend.getVipSendInfo'].ret
+    local changed=false
+    if not data or data.uid~=tostring(user.uid)or type(saved)~='table'then
+      -- Trust existing offline progress only if previously written by this rule.
+      -- The captured level-265 record contains thousands of unrelated logins.
+      data={uid=tostring(user.uid),day=current}
+      saved={uid=data.uid,login_day='1',check_time=tostring(os.time()),va_info={reward={}}}
+      state.localVipSend=data
+      state.responses['vipsend.getVipSendInfo']={err='ok',ret=saved}
+      changed=true
+    elseif current>num(data.day)then
+      saved.login_day=tostring(num(saved.login_day)+1)
+      saved.check_time=tostring(os.time());data.day=current
+      changed=true
+    end
+    return saved,changed
+  end
+  local function gainVip(s,exp)
+    local info=X.read(s,'user.getChargeInfo',{})
+    info.charge_gold=tostring(num(info.charge_gold)+exp)
+    require('db/DB_Vip')
+    local user=s.responses['user.getUser'].ret
+    local vip=num(user.vip)
+    for k,raw in pairs(DB_Vip.Vip)do
+      local id=tonumber(raw[1])or tonumber(tostring(k):match('id_(%d+)'))
+      if id and num(DB_Vip.getDataById(id).rechargeValue)<=num(info.charge_gold)then vip=math.max(vip,id)end
+    end
+    user.vip=tostring(vip)
+  end
+  T.handlers['vipsend.getVipSendInfo']=function()
+    local old=T.state.localVipSend
+    if old and num(old.day)>=dayKey()and T.responses['vipsend.getVipSendInfo']then return E.copy(T.responses['vipsend.getVipSendInfo'])end
+    local s=E.copy(T.state);local _,changed=vipSend(s)
+    if changed then E.commit(T,s)end
+    return E.copy(T.responses['vipsend.getVipSendInfo'])
+  end
+  T.handlers['vipsend.recVipSendReward']=function(args)
+    local ok,err=pcall(function()
+      local id=E.int(deps.arg(args,1),1,100000)
+      require('db/DB_Vip_exp')
+      local row=DB_Vip_exp.getDataById(id)
+      assert(row and num(row.id)==id,'该登录奖励不存在')
+      local s=E.copy(T.state);local info=vipSend(s)
+      assert(num(info.login_day)>=num(row.vipexp_day),'累计登录天数不足')
+      local key=tostring(id)
+      assert(num(info.va_info.reward[key])~=1,'该登录奖励已领取')
+      local changes,exp={},0
+      for _,v in ipairs(X.parse(row.vipexp_reward))do
+        if tonumber(v[1])==24 then exp=exp+num(v[3])
+        else X.apply(s,{v},1,changes)end
+      end
+      if exp>0 then gainVip(s,exp)end
+      info.va_info.reward[key]='1'
+      X.receipt(s,'vipsend.recVipSendReward',id,1);E.commit(T,s,changes)
+    end)
+    if not ok then return {err='local_vipsend_rejected',notice=tostring(err):match(':%d+: (.*)')or tostring(err)}end
+    return {err='ok',ret='ok'},function()
+      if IAPData and IAPData.setChargeInfo then IAPData.setChargeInfo(E.copy(T.responses['user.getChargeInfo'].ret))end
+      if UserModel and UserModel.getUserInfo()then UserModel.changeUserInfo({vip=T.responses['user.getUser'].ret.vip})end
+      X.sync(T,true)
+    end
+  end
+  local function extra(args,remove)
+    local ok,value=pcall(function()
+      local hid=remove and 0 or E.int(deps.arg(args,1),1,9007199254740991)
+      local pos=E.int(deps.arg(args,remove and 1 or 2),0,19)
+      local s=E.copy(T.state);local rs=s.responses
+      syncFormationSlots(s)
+      local slots=rs['formation.getExtra'].ret;local key=slotKey(slots,pos)
+      assert(pos<opened(num(rs['user.getUser'].ret.level),'openFriendByLv',20)and num(slots[key])>=0,'小伙伴阵位尚未开放')
+      if remove then assert(num(slots[key])>0,'阵位已为空')else
+        local heroes=rs['hero.getAllHeroes'].ret
+        require('db/DB_Heroes')
+        local function identity(id)
+          local h=heroes[tostring(id)]or heroes[tonumber(id)]
+          if h then
+            local row=DB_Heroes.getDataById(num(h.htid))
+            return tonumber(row.model_id)or tonumber(h.htid)
+          end
+        end
+        local who=assert(identity(hid),'找不到这位伙伴')
+        for _,rpc in ipairs({'formation.getSquad','formation.getBench','formation.getExtra'})do
+          for k,id in pairs(rs[rpc].ret)do
+            if rpc~='formation.getExtra'or k~=key then
+              assert(tonumber(id)~=hid and identity(id)~=who,'同一角色已上阵')
+            end
+          end
+        end
+      end
+      slots[key]=tostring(hid)
+      X.receipt(s,remove and 'formation.delExtra'or'formation.addExtra',hid,1)
+      E.commit(T,s);return E.copy(slots)
+    end)
+    if not ok then return {err='local_formation_rejected',notice=tostring(value):match(':%d+: (.*)')or tostring(value)}end
+    return {err='ok',ret='ok'},function()refreshFormation({setExtra=value})end
+  end
+  if not rawget(T.handlers,'formation.addExtra')then T.handlers['formation.addExtra']=function(args)return extra(args,false)end end
+  if not rawget(T.handlers,'formation.delExtra')then T.handlers['formation.delExtra']=function(args)return extra(args,true)end end
+  local onlineCursor=os.time()
+  local function onlineInfo(s,tick)
+    local uid=tostring(s.responses['user.getUser'].ret.uid)
+    local metadata=s.localOnlineReward
+    local info
+    if not metadata or metadata.uid~=uid then
+      s.localOnlineReward={uid=uid}
+      info={accumulate_time='0',step='0',uid=uid}
+      s.responses['online.getOnlineInfo']={err='ok',ret=info}
+    else
+      info=X.read(s,'online.getOnlineInfo',{accumulate_time='0',step='0',uid=uid})
+    end
+    if tick then
+      local now=os.time()
+      if now>onlineCursor then
+        info.accumulate_time=tostring(num(info.accumulate_time)+now-onlineCursor)
+        onlineCursor=now
+      end
+    end
+    return info
+  end
+  local function onlineRow(step)
+    require('db/DB_Online_reward')
+    local row=DB_Online_reward.getDataById(step)
+    assert(row and tonumber(row.id or row[1])==step,'在线礼包已经领完')
+    local function field(names)
+      for _,name in ipairs(names)do if row[name]~=nil then return row[name]end end
+    end
+    local need=tonumber(field({'need_time','online_time','total_time','accumulate_time','time','time_limit','duration','onlineTime'}))
+    local rewards=field({'reward','rewards','online_reward','reward_info','reward_detail','gift','gift_reward','prize','reward_item'})
+    if not need or not rewards then
+      -- Match only explicit time/reward schema names. Unknown layouts fail
+      -- closed instead of guessing which numeric column contains seconds.
+      for _,name in ipairs(DB_Online_reward.keys or {})do
+        local lower=tostring(name):lower()
+        if not need and lower:find('time',1,true)then need=tonumber(row[name])end
+        if not rewards and (lower:find('reward',1,true)or lower:find('gift',1,true))and
+            (type(row[name])=='table'or tostring(row[name]):find('|',1,true))then rewards=row[name]end
+      end
+    end
+    assert(need and need>0 and rewards,'未找到该档在线时长或奖励的原表字段')
+    return need,rewards
+  end
+  T.handlers['online.getOnlineInfo']=function()
+    local info=onlineInfo(T.state,true)
+    T.save()
+    return {err='ok',ret=E.copy(info)}
+  end
+  T.handlers['online.gainGift']=function(args)
+    local ok,notice=pcall(function()
+      -- Account for elapsed time on the active state before drafting a claim;
+      -- a rejected trial does not discard live time or advance the step.
+      onlineInfo(T.state,true)
+      local s=E.copy(T.state)
+      local info=onlineInfo(s,false)
+      local step=num(info.step)+1
+      local requested=tonumber(deps.arg(args,1,step))
+      assert(requested==step,'该档已领取或尚未开放')
+      local need,rewards=onlineRow(step)
+      assert(num(info.accumulate_time)>=need,'累计在线时长不足')
+      local changes={}
+      local vals=X.parse(rewards);assert(#vals>0,'该在线礼包未配置奖励')
+      for _,row in ipairs(vals)do applyReward(s,E,X,row[1],row[2],row[3],changes,{})end
+      info.step=tostring(step)
+      X.receipt(s,'online.gainGift',step,1);E.commit(T,s,changes)
+    end)
+    if not ok then return {err='local_online_reward_rejected',notice=tostring(notice):match(':%d+: (.*)')or tostring(notice)}end
+    return {err='ok',ret='ok'},function()X.sync(T,true)end
+  end
+
+  local savedSwitches=T.state.responses['switch.getSwitchList']
+  local function initialize()
+    syncFormationSlots(T.state)
+    listSwitches(T.state,not savedSwitches)
+    vipSend(T.state)
+    onlineInfo(T.state,false)
+    T.save()
+  end
+  initialize()
+  local before=T.save
+  T.save=function(...)
+    onlineInfo(T.state,true)
+    local changed=syncFormationSlots(T.state)
+    local ids=listSwitches(T.state,false)
+    local result=before(...)
+    refreshFormation(changed)
+    notify(ids)
+    return result
+  end
+  local function switches()
+    return E.copy(T.responses['switch.getSwitchList'])
+  end
+  T.handlers['switch.getSwitchList']=switches
+  T.handlers['user.getSwitchInfo']=switches
+end
+M.installProgressRules=installProgressRules
 
 return M

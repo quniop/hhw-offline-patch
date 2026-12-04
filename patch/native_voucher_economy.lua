@@ -57,6 +57,32 @@ local function paidProgress(T,s,order,changes)
  local exp=assert(tonumber(order.amount))
  info.charge_gold=tostring(num(info.charge_gold)+exp)
  if order.id and order.kind=='gold'then
+  info.real_charge=tostring(num(info.real_charge)+exp)
+  local dayKey=tostring(math.floor((os.time()+28800)/86400))
+  s.nativeOpeningPaidGold=s.nativeOpeningPaidGold or {}
+  local previous=s.nativeOpeningPaidGold[dayKey]
+  if previous==nil then
+   previous=0
+   for _,q in ipairs((s.localRecharge or {}).orders or {})do
+    if q.kind=='gold'and q.currency=='voucher'and num(q.voucherCost)>0 and
+        tostring(math.floor((num(q.time)+28800)/86400))==dayKey then
+     previous=previous+num(q.amount)
+    end
+   end
+  end
+  s.nativeOpeningPaidGold[dayKey]=num(previous)+exp
+  if not s.nativeOpeningGoldOrders then
+   s.nativeOpeningGoldOrders={}
+   for _,old in ipairs((s.localRecharge or {}).orders or {})do
+    if old.kind=='gold'and old.currency=='voucher'and num(old.voucherCost)>0 then
+     s.nativeOpeningGoldOrders[#s.nativeOpeningGoldOrders+1]={kind='gold',currency='voucher',voucherCost=old.voucherCost,amount=old.amount,time=old.time}
+    end
+   end
+  end
+  local orders=s.nativeOpeningGoldOrders
+  local oldest=os.time()-28*86400
+  while #orders>0 and num(orders[1].time)<oldest do table.remove(orders,1)end
+  orders[#orders+1]={kind='gold',currency='voucher',voucherCost=order.voucherCost,amount=exp,time=os.time()}
   info.charge_info=info.charge_info or {}
   info.charge_info[tostring(order.id)]=tostring(os.time())
  end
@@ -88,6 +114,12 @@ local function sync(T,amount)
  if GlobalNotify then GlobalNotify.postNotify('IAPCHARGEFINISH',amount)end
  if T.refreshLimitedGiftRecharge then T.refreshLimitedGiftRecharge()end
 end
+function M.purchaseOpeningGift(T,s,id,price,changes)
+ local order={kind='gift',id=id,amount=price,voucherCost=cost(price/10),operation='upgradewelfare.offlineBuyGift'}
+ -- Buying a gift is separate from a gold pack and does not advance first charge.
+ paidProgress(T,s,order,changes)
+end
+M.syncOpeningGift=sync
 local function message(err)return tostring(err):match(':%d+: (.*)')or tostring(err)end
 local function fail(err)return {err='local_voucher_rejected',notice=message(err)}end
 local function show(text)if ShowNotice then ShowNotice.showShellInfo(text)end end
@@ -829,6 +861,16 @@ local function bindPaidEdges(T)
  end
  local prepay=Platform.pay
  Platform.pay=function(amount,id,...)
+  if T.getOpeningWelfarePurchase then
+   local ok,act,gift,price=pcall(T.getOpeningWelfarePurchase,tonumber(id))
+   if not ok then show(message(act));return false end
+   if act then
+    if tonumber(amount)~=price then show('礼包价格与原表不一致');return false end
+    return confirm(T,cost(price/10),'购买冲级限时礼包',function()
+     submit('upgradewelfare.offlineBuyGift',Network.argsHandlerOfTable({act,gift}))
+    end)
+   end
+  end
   if tonumber(id)==BOUNTY_SKU and tonumber(amount)==BOUNTY_GOLD then
    return confirm(T,cost(BOUNTY_GOLD/10),'开通高级赏金令',function()submit('bountyorder.buyadvance')end)
   end
@@ -919,8 +961,36 @@ local function bindPaidEdges(T)
  -- applicable activity row. Keep distinct from the native month card.
  local function fundClosed()return fail('本期离线月度基金未上架，未扣航海币')end
  for _,key in ipairs({'monthlyfund.buy','monthlyfund.activate','monthlyfund.buyGift'})do T.handlers[key]=fundClosed end
+ local function earlyAccount()
+  local u=T.responses['user.getUser'].ret
+  return num(u.level)>=1 and num(u.level)<=70
+ end
+ local originalFundInfo=rawget(T.handlers,'monthlyfund.getInfo')
+ T.handlers['monthlyfund.getInfo']=function(...)
+  if earlyAccount()then return {err='ok',ret={activateInfo={},receiveInfo={},claimGiftTime='0'}}end
+  if originalFundInfo then return originalFundInfo(...)end
+  return E.copy(T.responses['monthlyfund.getInfo'])
+ end
+ for _,rpc in ipairs({'monthlyfund.receiveReward','monthlyfund.claimGift'})do
+  local prior=rawget(T.handlers,rpc)
+  T.handlers[rpc]=function(...)
+   if earlyAccount()or not prior then return fundClosed()end
+   return prior(...)
+  end
+ end
  if MonthFundCtrl then
   MonthFundCtrl.onIAP=function()show('本期离线月度基金未上架')end
+ end
+ if MonthFundModel and MonthFundModel._STATE then
+  local existingOpen,existingState=MonthFundModel.getWebTimeOpen,MonthFundModel.getCurState
+  MonthFundModel.getWebTimeOpen=function(...)
+   if earlyAccount()then return false end
+   return existingOpen(...)
+  end
+  MonthFundModel.getCurState=function(...)
+   if earlyAccount()then return MonthFundModel._STATE.CLOSE end
+   return existingState(...)
+  end
  end
  if rawget(T.handlers,'festivalcarnival.buySingle')then
   T.handlers['festivalcarnival.buySingle']=function()return fail('旧节日直购已下架')end
@@ -949,7 +1019,7 @@ function M.install(T)
  T.__voucherPlanPurchase=function(plan,id,kind)
   return T.handlers['planactivity.offlinePurchase'](Network.argsHandlerOfTable({plan,kind or 3,id}))
  end
- for _,name in ipairs({'timelimitgift.buyGift','timelimitgift.fetchGift','pay.buyGoods','charge.buyGoods'})do legacyHandler(T,name,'limited')end
+ for _,name in ipairs({'timelimitgift.buyGift','timelimitgift.fetchGift','pay.buyGoods','charge.buyGoods','recharge.buy'})do legacyHandler(T,name,'limited')end
  for _,name in ipairs({'activityplan.buyGift','activityplan.fetchGift'})do legacyHandler(T,name,'plan')end
  legacyHandler(T,'weekcard.buy','week')
  bindSign(T);bindRecharge(T);installViews(T);bindPaidEdges(T)

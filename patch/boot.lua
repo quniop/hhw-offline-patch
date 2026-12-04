@@ -402,9 +402,17 @@ local function cleared(state,id,difficulty)
   if d and d.cleared then return d end
   if difficulty==1 and not p.difficulties and p.cleared then return p end
 end
+M.cleared=cleared
 function M.record(T,copyId,baseId,star,hard)
-  local cfg=DB_Stronghold.getDataById(tonumber(baseId))
-  if tonumber(cfg.copy_id)~=tonumber(copyId)then return end
+  local cfg=dbRow('DB_Stronghold',baseId)
+  if not cfg or tonumber(cfg.copy_id)~=tonumber(copyId)then
+    local awake=dbRow('DB_Disillusion_copy',copyId)
+    local found=false
+    for id in tostring(awake and awake.bases or ''):gmatch('%d+')do
+      if tonumber(id)==tonumber(baseId)then found=true;break end
+    end
+    if not found then return end
+  end
   local d=math.max(1,math.min(3,tonumber(hard)or 1))
   local s=T.state
   s.zzCopy=s.zzCopy or {stage={}}
@@ -448,6 +456,8 @@ function M.build(T,origin,worldId)
           chapter.last_rfr_time=tostring(os.time())..'.000000'
           chapter.va_copy_info={baselv_info={},box_info={},progress={}}
           local bases=chapter.va_copy_info.baselv_info
+          local claims=state.localCopyClaims or {}
+          chapter.prized_num='0'
           local ids={}
           for i=1,30 do if cfg['baseid_'..i]then ids[#ids+1]=tonumber(cfg['baseid_'..i])end end
           local normalComplete=true
@@ -461,13 +471,20 @@ function M.build(T,origin,worldId)
               end
             end
             local previous=true
+            local box={}
+            local prefix='normal:'..id..':'..difficulty..':'
+            for i=1,3 do if claims[prefix..'star:'..i]then
+              box[tostring(i)]='1'
+              if difficulty==1 then chapter.prized_num=tostring(tonumber(chapter.prized_num)+2^(i-1))end
+            end end
+            chapter.va_copy_info.box_info[tostring(difficulty)]={star_box=box}
             for _,bid in ipairs(ids)do
               local b=DB_Stronghold.getDataById(bid)
               if b['army_ids_'..suffix]then
                 local done=cleared(state,bid,difficulty)
                 if done or (ready and previous)then
                   bases[tostring(bid)]=bases[tostring(bid)]or {}
-                  bases[tostring(bid)][tostring(difficulty)]={status=done and '3' or '2',score=tostring(done and done.star or 0),boxstatus='0'}
+                  bases[tostring(bid)][tostring(difficulty)]={status=done and '3' or '2',score=tostring(done and done.star or 0),boxstatus=claims[prefix..'pass:'..bid]and '1'or '0'}
                   if difficulty==1 then chapter.score=tostring(tonumber(chapter.score)+(tonumber(done and done.star)or 0))end
                 end
                 previous=done~=nil
@@ -1313,6 +1330,11 @@ wrap('original/transport',function(T)
       local r=T.responses['ncopy.getLastWorldInfo']
       return {err='ok',ret=NormalProgress.build(T,r and r.ret)}
     end
+    T.handlers['ncopy.getCopyList']=function(args)
+      local world=tonumber(argN(args,1))
+      if world==10000 or world==10001 then return T.handlers['ncopy.getCopyListByWorld'](args)end
+      return T.handlers['ncopy.getLastWorldInfo']()
+    end
 
     -- 剩余副本接口：先只记录参数，返回空成功，用来抓真实调用
     local REMAIN={
@@ -1746,60 +1768,109 @@ wrap('original/transport',function(T)
     T.handlers['ecopy.leaveCopy']=function() return {err='ok',ret={}} end
     plog('精英副本 进入/战斗 已接入')
 
-    -- 宝箱配置形如 "3|0|170,7|60503|60"：类型|id|数量（3=金币 1=银币 7=道具）
-    local function parseBox(text)
-      local out={silver=0,gold=0,items={}}
-      for piece in tostring(text or ''):gmatch('[^,]+') do
-        local ty,id,num=piece:match('^(%d+)|(%d+)|(%d+)$')
-        if ty then
-          ty,id,num=tonumber(ty),tonumber(id),tonumber(num)
-          if ty==1 then out.silver=out.silver+num
-          elseif ty==3 then out.gold=out.gold+num
-          elseif id>0 then out.items[#out.items+1]={item_id=tostring(id),item_template_id=tostring(id),item_num=tostring(num)} end
+    do
+      local E=require('original/economy')
+      local X=require('original/exchanges')
+      local keys={'ag_box','au_box','pt_box'}
+      local passKeys={'simple_box','normal_box','hard_box'}
+      local function bindBox(rpc,kind,awake)
+        T.handlers[rpc]=function(args)
+          local ok,result,difficulty=pcall(function()
+            local copyId=E.int(argN(args,1),1,99999999)
+            local cfg=assert(dbRow(awake and 'DB_Disillusion_copy'or'DB_Copy',copyId),'副本配置不存在')
+            local second,third=tonumber(argN(args,2)),tonumber(argN(args,3))
+            local id,d=second,third or 1
+            if awake then d=1
+            elseif kind=='pass'and second and second<=3 and third and third>3 then id,d=third,second
+            elseif kind=='star'and third and itemCopy and tonumber(itemCopy.copyID)==copyId
+                and second==tonumber(itemCopy.copyDifficulty)and third~=second then id,d=third,second end
+            d=E.int(d,1,3)
+            local s=E.copy(T.state);local changes={}
+            local user=s.responses['user.getUser'].ret
+            assert((tonumber(user.level)or 1)>=(tonumber(awake and cfg.need_player_lv or cfg.limit_level)or 1),'船长等级不足')
+            local bases={}
+            if awake then
+              for bid in tostring(cfg.bases or ''):gmatch('%d+')do bases[#bases+1]=tonumber(bid)end
+            else for i=1,30 do if cfg['baseid_'..i]then bases[#bases+1]=tonumber(cfg['baseid_'..i])end end end
+            assert(#bases>0,'该副本据点未配置')
+            local rw,mark
+            if kind=='star'then
+              id=E.int(id,1,3)
+              local need={}
+              for n in tostring(d==3 and cfg.starlevel_nightmare or cfg.starlevel):gmatch('%d+')do need[#need+1]=tonumber(n)end
+              local goal=assert(need[id],'该星级宝箱不存在')
+              local stars=0
+              for _,bid in ipairs(bases)do local got=NormalProgress.cleared(s,bid,d)
+                if got and tonumber((s.zzCopy.stage[tostring(bid)]or {}).copy)==copyId then stars=stars+(tonumber(got.star)or 0)end
+              end
+              assert(stars>=goal,'副本星数不足')
+              rw=assert(cfg[keys[id]..(d==1 and ''or tostring(d))],'该难度未配置星级奖励')
+              mark=(awake and 'awake'or'normal')..':'..copyId..':'..d..':star:'..id
+            else
+              id=E.int(id,1,99999999)
+              local found=false for _,bid in ipairs(bases)do if bid==id then found=true;break end end
+              assert(found,'据点不属于该副本')
+              local got=NormalProgress.cleared(s,id,d)
+              assert(got and tonumber((s.zzCopy.stage[tostring(id)]or {}).copy)==copyId,'据点尚未通关')
+              local base=assert(dbRow('DB_Stronghold',id),'据点配置不存在')
+              rw=assert(base[passKeys[d]],'这个据点没有通关宝箱')
+              mark='normal:'..copyId..':'..d..':pass:'..id
+            end
+            s.localCopyClaims=s.localCopyClaims or {}
+            assert(not s.localCopyClaims[mark],'该宝箱已领取')
+            local packet={exp='0',silver='0',gold='0',soul='0',item={},hero={}}
+            local values=X.parse(rw);assert(#values>0,'宝箱奖励未配置')
+            X.apply(s,values,1,changes)
+            for _,v in ipairs(values)do
+              if v[1]==1 then packet.silver=tostring(tonumber(packet.silver)+v[3])
+              elseif v[1]==2 then packet.soul=tostring(tonumber(packet.soul)+v[3])
+              elseif v[1]==3 then packet.gold=tostring(tonumber(packet.gold)+v[3])
+              elseif v[1]==7 or v[1]==14 then
+                packet.item[#packet.item+1]={item_id=tostring(v[2]),item_template_id=tostring(v[2]),item_num=tostring(v[3])}
+              end
+            end
+            s.localCopyClaims[mark]=true
+            X.receipt(s,rpc,id,1)
+            E.commit(T,s,changes)
+            return {err='ok',reward=packet,extra_reward={},boxstatus='1',box_id=tostring(id),
+              copy_id=tostring(copyId),baseid=kind=='pass'and tostring(id)or nil},d
+          end)
+          if not ok then return {err='local_copy_box_rejected',notice=tostring(result):match(':%d+: (.*)')or tostring(result)}end
+          return {err='ok',ret=result},function()
+            X.sync(T,true)
+            if not awake and itemCopy and tonumber(itemCopy.copyID)==tonumber(result.copy_id)
+                and tonumber(itemCopy.copyDifficulty)==difficulty then
+              local update=kind=='star'and itemCopy.doBoxState or itemCopy.doPassBoxState
+              if update then pcall(update,tonumber(result.box_id))end
+            end
+          end
         end
       end
-      return out
+      bindBox('ncopy.fetchStarBoxReward','star',false)
+      bindBox('ncopy.fetchPassBoxReward','pass',false)
+      bindBox('awakecopy.fetchStarBoxReward','star',true)
+      -- "awakecopy.receiveReward" is the return label of awakeCopy_buyGoods,
+      -- not its RPC. Do not alias it to scene rewards.
+      for _,rpc in ipairs({'awakecopy.getCopyListByWorld','awakecopy.getLastWorldCopyList'})do
+        local previous=rawget(T.handlers,rpc)
+        T.handlers[rpc]=function(...)
+          local reply,after=previous(...)
+          if not reply or type(reply.ret)~='table'then return reply,after end
+          local claims=T.state.localCopyClaims or {}
+          for key in pairs(claims)do
+            local copyId,d,idx=key:match('^awake:(%d+):(%d+):star:(%d+)$')
+            local chapter=copyId and type(reply.ret)=='table'and reply.ret.copy_list and reply.ret.copy_list[copyId]
+            if chapter then
+              chapter.va_copy_info=chapter.va_copy_info or {}
+              local info=chapter.va_copy_info
+              info.box_info=info.box_info or {};info.box_info[d]=info.box_info[d]or {}
+              local box=info.box_info[d];box.star_box=box.star_box or {};box.star_box[idx]='1'
+            end
+          end
+          return reply,after
+        end
+      end
     end
-
-    local function grantBox(T,box)
-      pcall(function()
-        local st=T.state
-        local u=st.responses['user.getUser'].ret
-        if box.silver>0 then u.silver_num=tostring((tonumber(u.silver_num) or 0)+box.silver) end
-        if box.gold>0 then u.gold_num=tostring((tonumber(u.gold_num) or 0)+box.gold) end
-        local X=require('original/exchanges')
-        for _,it in ipairs(box.items) do X.apply(st,{{7,tonumber(it.item_id),tonumber(it.item_num)}},1,{}) end
-        T.save()
-      end)
-    end
-
-    -- 星级宝箱
-    T.handlers['ncopy.fetchStarBoxReward']=function(args)
-      local copyId,baseId,star=argN(args,1,0),argN(args,2,0),argN(args,3,1)
-      pcall(rlog,string.format('STARBOX copy=%s base=%s star=%s',tostring(copyId),tostring(baseId),tostring(star)))
-      local row=dbRow('DB_Copy',copyId)
-      local box=parseBox(row and (row.ag_box or row.au_box or row.pt_box))
-      grantBox(T,box)
-      return {err='ok',ret={
-        reward={exp='0',silver=tostring(box.silver),soul='0',item=box.items,hero={}},
-        extra_reward={}, boxstatus='1', star=tostring(star), err='ok',
-      }}
-    end
-
-    -- 通关（章节累计星数）宝箱
-    T.handlers['ncopy.fetchPassBoxReward']=function(args)
-      local copyId,idx=argN(args,1,0),argN(args,2,1)
-      pcall(rlog,string.format('PASSBOX copy=%s idx=%s',tostring(copyId),tostring(idx)))
-      local row=dbRow('DB_Copy',copyId)
-      local key=({'ag_box','au_box','pt_box'})[tonumber(idx) or 1] or 'ag_box'
-      local box=parseBox(row and row[key])
-      grantBox(T,box)
-      return {err='ok',ret={
-        reward={exp='0',silver=tostring(box.silver),soul='0',item=box.items,hero={}},
-        extra_reward={}, err='ok',
-      }}
-    end
-    plog('星级宝箱/通关宝箱 已接入')
 
     -- 噩梦副本（acopy）：进入 + 战斗
     T.handlers['acopy.enterCopy']=function(args)
@@ -1851,20 +1922,42 @@ local SWITCH_NEED_LV={[3]=3,[4]=38,[5]=1,[6]=18,[7]=999,[8]=14,[9]=23,[10]=40,[1
       local need=SWITCH_NEED_LV[tonumber(id)]
       return need~=999 and (not need or level>=need)
     end
-    T.handlers['user.getSwitchInfo']=function()
-      local cap=capturedRet(T,'user.getSwitchInfo') or {}
-      local u=T.state.responses['user.getUser'].ret
-      local lv=tonumber(u.level) or 1
-      local out,closed,arena={},0,false
-      for _,sid in ipairs(cap) do
-        if T.localSwitchOpen(sid,lv) then
-          out[#out+1]=sid
-          if tonumber(sid)==8 then arena=true end
-        else closed=closed+1 end
+    local switchRows={}
+    local function buildSwitchList(s)
+      require('db/DB_Switch')
+      local rs=s.responses
+      local cap=rs['user.getSwitchInfo'] and rs['user.getSwitchInfo'].ret or {}
+      local u=rs['user.getUser'].ret
+      local lv=tonumber(u.level)or 1
+      local start=tonumber(u.create_time)
+      local day=math.floor((os.time()+28800)/86400)
+      if not s.localSwitchStartDay then
+        s.localSwitchStartDay=start and start>0 and math.floor((start+28800)/86400)or day
       end
-      if not arena and T.localSwitchOpen(8,lv)then out[#out+1]=type(cap[1])=='number'and 8 or '8'end
-      pcall(rlog,string.format('SWITCH_INFO lv=%d 抓包=%d 关闭=%d 放行=%d',lv,#cap,closed,#out))
-      return {err='ok',ret=out}
+      local age=math.max(1,day-s.localSwitchStartDay+1)
+      local stages=s.zzCopy and s.zzCopy.stage or {}
+      local explore=rs['explore.getExploreInfo'] and rs['explore.getExploreInfo'].ret or {}
+      local maps=explore.va_explore and explore.va_explore.copy or {}
+      local total=maps['-1'] or maps[-1] or {}
+      local out,seen={},{}
+      local function insert(id)
+        id=tonumber(id)
+        if not id or seen[id]or not T.localSwitchOpen(id,lv)then return end
+        if switchRows[id]==nil then switchRows[id]=dbRow('DB_Switch',id)or false end
+        local row=switchRows[id]
+        if not row then return end
+        local need=math.max(tonumber(row.level)or 0,tonumber(row.functionShowLv)or 0)
+        if lv<need or age<(tonumber(row.server_day_num)or 0)then return end
+        if tonumber(row.copyId)and not (stages[tostring(row.copyId)] and stages[tostring(row.copyId)].cleared)then return end
+        if (tonumber(row.explore_times)or 0)>(tonumber(total[1])or 0)then return end
+        seen[id]=true;out[#out+1]=tostring(id)
+      end
+      for _,id in ipairs(cap)do insert(id)end
+      insert(8)
+      return out
+    end
+    T.handlers['user.getSwitchInfo']=function()
+      return {err='ok',ret=buildSwitchList(T.state)}
     end
 
     -- 推进城 / 地狱挑战：原来完全走抓包，缺"当前层"字段    -- 崩溃原文：ImpelDownMainModel.lua:200 attempt to compare number with nil
@@ -2102,6 +2195,7 @@ local SWITCH_NEED_LV={[3]=3,[4]=38,[5]=1,[6]=18,[7]=999,[8]=14,[9]=23,[10]=40,[1
         return {err='acopy_battle_failed',notice='战斗生成失败'}
       end
       local settled=won and last
+      local deferred=settled and tonumber(row.type)==2
       if settled then
         local E=require('original/economy')local X=require('original/exchanges')
         local saved,err=pcall(function()
@@ -2113,7 +2207,15 @@ local SWITCH_NEED_LV={[3]=3,[4]=38,[5]=1,[6]=18,[7]=999,[8]=14,[9]=23,[10]=40,[1
           local changes={}
           if needEnergy>0 then X.apply(state,{{4,0,needEnergy}},1,changes,true)end
           if belly>0 then X.apply(state,{{1,0,belly}},1,changes)end
-          for _,it in ipairs(items)do X.apply(state,{{7,tonumber(it.item_id),tonumber(it.item_num)}},1,changes)end
+          if deferred then
+            assert(#items>0,'原表未定位该场影子掉落')
+            state.localPendingShadow=state.localPendingShadow or {}
+            local key=tostring(id)
+            assert(not state.localPendingShadow[key],'请先领取上场影子奖励')
+            state.localPendingShadow[key]={items=E.copy(items)}
+          else
+            for _,it in ipairs(items)do X.apply(state,{{7,tonumber(it.item_id),tonumber(it.item_num)}},1,changes)end
+          end
           entry.atk_num=tostring((tonumber(entry.atk_num)or 0)+1)
           X.receipt(state,'acopy.atkACopy',id,1)
           E.commit(T,state,changes)
@@ -2136,10 +2238,32 @@ local SWITCH_NEED_LV={[3]=3,[4]=38,[5]=1,[6]=18,[7]=999,[8]=14,[9]=23,[10]=40,[1
     T.handlers['acopy.atkGoldTreeByGold']=function(a) return acopyBattle(T,a,1) end
     T.handlers['acopy.atkExpTreasure']=function(a) return acopyBattle(T,a,1) end
     -- acopy.buyAtkNum 由末尾日常副本共享计数段定义
-    T.handlers['acopy.fetchReward']=function()
-      return {err='ok',ret={reward={exp='0',silver='0',soul='0',item={},hero={}},extra_reward={},err='ok'}}
+    T.handlers['acopy.fetchReward']=function(args)
+      local E=require('original/economy');local X=require('original/exchanges')
+      local ok,result=pcall(function()
+        local s=E.copy(T.state);local pending=s.localPendingShadow or {}
+        local id=tonumber(argN(args,1))
+        if not id then
+          local key=next(pending)
+          assert(key and not next(pending,key),'请指定有待领取奖励的影子副本')
+          id=tonumber(key)
+        end
+        local key=tostring(id)
+        local reward=assert(pending[key],'没有待领取的影子奖励')
+        local changes={}
+        for _,it in ipairs(reward.items)do
+          X.apply(s,{{7,tonumber(it.item_id),tonumber(it.item_num)}},1,changes)
+        end
+        pending[key]=nil
+        X.receipt(s,'acopy.fetchReward',id,1);E.commit(T,s,changes)
+        return {reward={exp='0',silver='0',soul='0',item=reward.items,hero={}},extra_reward={},err='ok'}
+      end)
+      if not ok then return {err='local_shadow_reward',notice=tostring(result):match(':%d+: (.*)')or tostring(result)}end
+      return {err='ok',ret=result},function()X.sync(T,true)end
     end
-    T.handlers['acopy.changeDropGet']=function() return {err='ok',ret={}} end
+    T.handlers['acopy.changeDropGet']=function()
+      return {err='local_unsupported_write',notice='离线版暂未开放更换影子掉落'}
+    end
     plog('日常副本 已接入（DB_Activitycopy 原表）')
 
     -- 探索：事件结算与领奖（地图状态先沿用抓包数据）
@@ -2152,7 +2276,9 @@ local SWITCH_NEED_LV={[3]=3,[4]=38,[5]=1,[6]=18,[7]=999,[8]=14,[9]=23,[10]=40,[1
       return {err='ok',ret=base}
     end
 
-    T.handlers['explore.buyExploreNum']=function() return {err='ok',ret={explore_num='99'}} end
+    if not rawget(T.handlers,'explore.buyExploreNum') then
+      T.handlers['explore.buyExploreNum']=function()return {err='local_product_unavailable',notice='该离线商品未开放，未扣款'}end
+    end
     plog('探索 已接入（事件/领奖/次数）')
 
     -- 通用兜底：未实现的玩法按接口名自动分流
@@ -2172,6 +2298,12 @@ local SWITCH_NEED_LV={[3]=3,[4]=38,[5]=1,[6]=18,[7]=999,[8]=14,[9]=23,[10]=40,[1
           -- （赢不了经验、还引发 BattleObjectData 位置报错）。查询类一律放行给 responses。
           if k:find('%.get') or k:find('%.Get') or k:find('Info') or k:find('List') then
             return nil
+          end
+          if k:match('%.fetch')or k:match('%.obtain')or k:match('%.rec')or k:match('%.buy')or k:match('%.autoReinforce') then
+            return function()
+              pcall(rlog,'UNIMPLEMENTED_WRITE '..k)
+              return {err='local_unsupported_write',notice='该本地操作尚未开放'}
+            end
           end
           -- 战斗类 → 走同一套战斗生成
           if k:find('%.atk') or k:find('doBattle') or k:find('reFight') or k:find('%.fight') then
@@ -2203,88 +2335,19 @@ local SWITCH_NEED_LV={[3]=3,[4]=38,[5]=1,[6]=18,[7]=999,[8]=14,[9]=23,[10]=40,[1
     end)
 
     -- 签到：完全按 DB_Normal_sign / DB_Sign_reward 原表发放
-    local function grantByType(T,ty,val,quality)
-      local st=T.state
-      local u=st.responses['user.getUser'].ret
-      ty=tonumber(ty) or 0
-      val=tonumber(val) or 0
-      local q=tonumber(quality) or 0
-      if val<=0 then return nil end
-      if ty==1 then
-        u.silver_num=tostring((tonumber(u.silver_num) or 0)+val)
-        return {kind='silver',num=val}
-      elseif ty==3 then
-        u.gold_num=tostring((tonumber(u.gold_num) or 0)+val)
-        return {kind='gold',num=val}
-      elseif ty==7 or ty==2 then
-        local tid=val
-        local num=1
-        if q>0 then num=q end
-        pcall(function()
-          local X=require('original/exchanges')
-          X.apply(st,{{7,tid,num}},1,{})
-        end)
-        return {kind='item',id=tid,num=num}
-      end
-      return nil
+    -- The native sign handlers own the calendar and the already-rewarded list.
+    T.handlers['sign.signToday']=function(args)
+      local info=T.handlers['sign.getNormalInfo']().ret
+      local index=tonumber(info and info.sign_num)
+      if not index or index<1 then return {err='local_sign_date',notice='今天没有可签到的记录'}end
+      local requested=tonumber(argN(args,1,index-1))
+      if requested~=index-1 then return {err='local_sign_date',notice='只能签到当天'}end
+      return T.handlers['sign.gainNormalSignReward'](Network.argsHandler(index-1))
     end
-
-    local function signReward(T,source)
-      local got={}
-      local items={}
-      local silver,gold=0,0
-      local row=dbRow('DB_Normal_sign',1)
-      if row then
-        local n=tonumber(row.reward_num) or 1
-        for i=1,math.min(n,5) do
-          local ty=row['reward_type'..i]
-          local val=row['reward_val'..i]
-          local q=row['reward_quality'..i]
-          local r=grantByType(T,ty,val,q)
-          if r then
-            got[#got+1]=r
-            if r.kind=='silver' then silver=silver+r.num
-            elseif r.kind=='gold' then gold=gold+r.num
-            elseif r.kind=='item' then
-              items[#items+1]={item_id=tostring(r.id),item_template_id=tostring(r.id),item_num=tostring(r.num)}
-            end
-          end
-        end
-      end
-      if #got==0 then
-        -- 回退到累计签到表
-        local r2=dbRow('DB_Sign_reward',1)
-        if r2 then
-          for i=1,5 do
-            local r=grantByType(T,r2['type_'..i],r2['value_'..i],r2['quality_'..i])
-            if r then
-              got[#got+1]=r
-              if r.kind=='silver' then silver=silver+r.num
-              elseif r.kind=='gold' then gold=gold+r.num
-              elseif r.kind=='item' then
-                items[#items+1]={item_id=tostring(r.id),item_template_id=tostring(r.id),item_num=tostring(r.num)}
-              end
-            end
-          end
-        end
-      end
-      pcall(function() T.save() end)
-      pcall(rlog,string.format('SIGN %s got=%d silver=%d gold=%d items=%d',
-        tostring(source),#got,silver,gold,#items))
-      return {err='ok',ret={
-        reward={exp='0',silver=tostring(silver),soul='0',item=items,hero={}},
-        extra_reward={}, err='ok', sign_num='1',
-      }}
-    end
-
-    T.handlers['sign.signToday']=function(args) return signReward(T,'today') end
-    T.handlers['zzoff.sign.gainNormalSignReward']=function() return signReward(T,'normal') end
-    T.handlers['zzoff.sign.gainAccSignReward']=function() return signReward(T,'acc') end
-    T.handlers['sign.appendSignNor']=function() return signReward(T,'append') end
-    T.handlers['sign.signUpgrade']=function()
-      return {err='ok',ret={reward={exp='0',silver='0',soul='0',item={},hero={}}, err='ok', sign_num='1'}}
-    end
-    plog('签到 已接入')
+    T.handlers['zzoff.sign.gainNormalSignReward']=function(args)return T.handlers['sign.gainNormalSignReward'](args)end
+    T.handlers['zzoff.sign.gainAccSignReward']=function(args)return T.handlers['sign.gainAccSignReward'](args)end
+    T.handlers['sign.appendSignNor']=function()return {err='local_sign_closed',notice='离线版暂未开放补签'}end
+    T.handlers['sign.signUpgrade']=function()return {err='local_sign_closed',notice='离线版暂未开放签到升档'}end
 
     -- 招募：随机从英雄表抽卡，写入英雄列表并扣钻石
     -- 按稀有度加权：星越低越常见（接近原版抽卡手感）
@@ -2368,7 +2431,11 @@ local SWITCH_NEED_LV={[3]=3,[4]=38,[5]=1,[6]=18,[7]=999,[8]=14,[9]=23,[10]=40,[1
       return recruit(T,n,300)
     end
     T.handlers['zzoff.shop.mysteryRecruit']=function() return recruit(T,1,500) end
-    T.handlers['shop.buyKey']=function() return {err='ok',ret={err='ok'}} end
+    T.handlers['shop.buyKey']=function(args)
+      local id,count=tonumber(argN(args,1)),tonumber(argN(args,2,1))
+      if id~=7 and id~=9 then return {err='local_key_sku',notice='请从商城选择金钥匙或银钥匙'}end
+      return T.handlers['shop.buyGoods'](Network.argsHandler(id,count))
+    end
     plog('招募 已接入')
     -- 【已回滚】水果机 fruitmachine.getInfo 曾按原表猜结构实现，实测客户端
     -- FruitMachine:24 直接 pairs(nil) 崩。结论：没有客户端字段依据就不要猜，保持 Missing 反而安全。
@@ -2408,54 +2475,77 @@ local SWITCH_NEED_LV={[3]=3,[4]=38,[5]=1,[6]=18,[7]=999,[8]=14,[9]=23,[10]=40,[1
     T.save()
     plog('商店购买 已交回原 mod（原表价格/真实扣款/发货/每日限购刷新）')
 
-    -- 当前装备强化 UI 的真实入口（RequestCenter:790 + 运行期按钮参数捕获）。
-    -- 复用装备定位/存档/背包通知，费用和上限直接读取资源原表。
-    T.handlers['forge.autoReinforce']=function(args)
-      local ok,result=pcall(function()
-        local E=require('original/economy')
-        local Gear=require('original/gear_growth')
-        local X=require('original/exchanges')
-        local id=E.int(argN(args,1),1,9007199254740991)
-        local times=E.int(argN(args,2,1),1,10000)
-        local state=E.copy(T.state)
-        local item,owner,key=Gear.find(state,'arm',id)
-        require('db/DB_Item_arm')
-        require('db/DB_Reinforce_fee')
+    -- Single and whole-body strengthening share the same table and draft.
+    do
+      local E=require('original/economy')
+      local X=require('original/exchanges')
+      local function strengthen(s,item,times,allowSkip)
         local row=DB_Item_arm.getDataById(tonumber(item.item_template_id))
+        if tonumber(row.type)==5 and allowSkip then return {},0 end
         assert(tonumber(row.type)~=5,'经验装备不能强化')
         local fee=DB_Reinforce_fee.getDataById(tonumber(row.strengthenFeeID))
-        local user=state.responses['user.getUser'].ret
-        local cap=math.floor(tonumber(user.level)*assert(tonumber(row.level_limit_ratio)))
-        local va=item.va_item_text
+        local u=s.responses['user.getUser'].ret
+        local cap=math.floor(tonumber(u.level)*assert(tonumber(row.level_limit_ratio)))
+        local va=item.va_item_text or {};item.va_item_text=va
         local level=tonumber(va.armReinforceLevel)or 0
-        local cost=0
-        local steps={}
-        for i=1,times do
-          if level>=cap then break end
+        local spent,steps=0,{}
+        for i=1,math.min(times,math.max(0,cap-level))do
           local price=assert(tonumber(fee['coin_lv'..(level+1)]),'缺少强化费用原表')
-          if tonumber(user.silver_num)<price then break end
-          user.silver_num=tostring(tonumber(user.silver_num)-price)
-          level=level+1
-          cost=cost+price
-          -- 不编造暴击概率：此入口先完整实现原表单级强化。
+          assert(price>=0,'强化费用异常')
+          if tonumber(u.silver_num)<price then break end
+          u.silver_num=tostring(tonumber(u.silver_num)-price)
+          level=level+1;spent=spent+price
           steps[#steps+1]={fatal_num='0',cost_num=tostring(price),level_num='1'}
         end
-        assert(#steps>0,level>=cap and '装备已达当前船长等级强化上限' or '银币不足')
-        va.armReinforceLevel=tostring(level)
-        va.armReinforceCost=tostring((tonumber(va.armReinforceCost)or 0)+cost)
-        local changes={}
-        if owner==state.responses['bag.bagInfo'].ret.arm then changes[key]=E.copy(item)end
-        X.receipt(state,'forge.autoReinforce',id,#steps)
-        E.commit(T,state,changes)
-        rlog(string.format('ARM_REINFORCE id=%s steps=%d level=%d cost=%d',id,#steps,level,cost))
-        return steps
-      end)
-      if not ok then return {err='local_reinforce_rejected',notice=tostring(result):match(':%d+: (.*)')or tostring(result)}end
-      -- 原生 UI 回调自行扣显示银币/更新装备，随后对齐存档，避免双扣。
-      return {err='ok',ret=result},function()
-        UserModel.getUserInfo().silver_num=T.responses['user.getUser'].ret.silver_num
-        updateInfoBar()
+        if #steps>0 then
+          va.armReinforceLevel=tostring(level)
+          va.armReinforceCost=tostring((tonumber(va.armReinforceCost)or 0)+spent)
+        end
+        return steps,spent,level,cap
       end
+      local function bind(rpc,bulk)
+        T.handlers[rpc]=function(args)
+          local ok,result=pcall(function()
+            require('db/DB_Item_arm');require('db/DB_Reinforce_fee')
+            local id=E.int(argN(args,1),1,9007199254740991)
+            local times=E.int(argN(args,2,bulk and 10000 or 1),1,10000)
+            local s=E.copy(T.state);local changes={}
+            if not bulk then
+              local Gear=require('original/gear_growth')
+              local item,owner,key=Gear.find(s,'arm',id)
+              local steps,_,level,cap=strengthen(s,item,times,false)
+              assert(#steps>0,level>=cap and '装备已达强化上限'or'贝里不足')
+              if owner==s.responses['bag.bagInfo'].ret.arm then changes[key]=E.copy(item)end
+              X.receipt(s,rpc,id,#steps);E.commit(T,s,changes)
+              return steps
+            end
+            local hero=assert(s.responses['hero.getAllHeroes'].ret[tostring(id)],'请先选择要强化的伙伴')
+            local slots,keys=(hero.equip or {}).arming or {},{}
+            for slot,item in pairs(slots)do
+              if tonumber(slot)and type(item)=='table'and tonumber(item.item_id)and tonumber(item.item_id)>0 then keys[#keys+1]=slot end
+            end
+            table.sort(keys,function(a,b)return tonumber(a)<tonumber(b)end)
+            assert(#keys>0,'该伙伴没有可强化的装备')
+            local byItem,count,spent={},0,0
+            for _,slot in ipairs(keys)do
+              local item=slots[slot]
+              local steps,cost=strengthen(s,item,times,true)
+              if #steps>0 then
+                byItem[tostring(item.item_id)]=steps;count=count+#steps;spent=spent+cost
+              end
+            end
+            assert(count>0,'贝里不足或装备已达到强化上限')
+            X.receipt(s,rpc,id,count)
+            local receipt=s.localExchanges.orders[#s.localExchanges.orders];receipt.silverCost=spent
+            E.commit(T,s,changes)
+            return byItem
+          end)
+          if not ok then return {err='local_reinforce_rejected',notice=tostring(result):match(':%d+: (.*)')or tostring(result)}end
+          return {err='ok',ret=result},function()require('original/gear_growth').sync(T)end
+        end
+      end
+      bind('forge.autoReinforce',false)
+      bind('forge.autoReinforceAll',true)
     end
 
     -- ===== 爬塔：636 层，数据来自 DB_Tower_layer =====
@@ -3208,82 +3298,6 @@ local SWITCH_NEED_LV={[3]=3,[4]=38,[5]=1,[6]=18,[7]=999,[8]=14,[9]=23,[10]=40,[1
     end
 
     -- reward 字段可能是 table（{item_id,num} 列表）或字符串
-    local function grantRewardTable(T,reward)
-      local items={}
-      local silver,gold=0,0
-      local function take(tid,num)
-        tid=tonumber(tid); num=tonumber(num) or 1
-        if not tid or tid<=0 then return end
-        if tid==1 then silver=silver+num
-        elseif tid==3 then gold=gold+num
-        elseif itemValid(tid) then
-          items[#items+1]={item_id=tostring(tid),item_template_id=tostring(tid),item_num=tostring(num)}
-        end
-      end
-      if type(reward)=='table' then
-        for k,v in pairs(reward) do
-          if type(v)=='table' then
-            -- 真实格式：{ 类型, 品质/道具id, 数量 }
-            local ty=tonumber(v[1])
-            local q=tonumber(v[2])
-            local num=tonumber(v[3] or v.num) or 0
-            if ty==1 then silver=silver+num
-            elseif ty==3 then gold=gold+num
-            elseif ty and num>0 then take(q or v[2], num) end
-          elseif type(v)=='string' then
-            local a,b=v:match('(%-?%d+)[|,:](%-?%d+)')
-            if a then take(a,b) end
-          end
-        end
-      elseif type(reward)=='string' then
-        for a,b in reward:gmatch('(%-?%d+)[|,:](%-?%d+)') do take(a,b) end
-      end
-      if silver>0 or gold>0 or #items>0 then
-        pcall(function()
-          local u=T.state.responses['user.getUser'].ret
-          if silver>0 then u.silver_num=tostring((tonumber(u.silver_num) or 0)+silver) end
-          if gold>0 then u.gold_num=tostring((tonumber(u.gold_num) or 0)+gold) end
-          local X=require('original/exchanges')
-          for _,it in ipairs(items) do
-            X.apply(T.state,{{7,tonumber(it.item_id),tonumber(it.item_num)}},1,{})
-          end
-          T.save()
-        end)
-      end
-      pcall(rlog,string.format('FREEIAP silver=%d gold=%d items=%d',silver,gold,#items))
-      return {err='ok',ret={
-        reward={exp='0',silver=tostring(silver),soul='0',item=items,hero={}},
-        extra_reward={}, err='ok',
-      }}
-    end
-
-    -- 按礼包表领取
-    local function freeGift(T,args,tableName,idField)
-      local id=tonumber(argN(args,1,0))
-      local row=nil
-      if id then row=dbRow(tableName,id) end
-      if not row and pcall(require,'db/'..tableName) then
-        local m=_G[tableName]
-        local t=m and m[tableName:gsub('DB_','')]
-        if type(t)=='table' then
-          for k,v in pairs(t) do
-            row=dbRow(tableName,tonumber(tostring(k):match('(%d+)')))
-            if row then break end
-          end
-        end
-      end
-      pcall(rlog,'FREEIAP table='..tableName..' id='..tostring(id)..' row='..tostring(row~=nil))
-      if not row then return {err='no_gift',notice='礼包不存在'} end
-      return grantRewardTable(T,row[idField or 'reward'])
-    end
-
-    T.handlers['timelimitgift.buyGift']=function(a) return freeGift(T,a,'DB_Timelimit_gift_level','reward') end
-    T.handlers['timelimitgift.fetchGift']=function(a) return freeGift(T,a,'DB_Timelimit_gift_level','reward') end
-    T.handlers['pay.buyGoods']=function(a) return freeGift(T,a,'DB_Timelimit_gift_level','reward') end
-    T.handlers['charge.buyGoods']=function(a) return freeGift(T,a,'DB_Timelimit_gift_level','reward') end
-    T.handlers['recharge.buy']=function(a) return freeGift(T,a,'DB_Timelimit_gift_level','reward') end
-    plog('免费内购 已接入')
-
     -- ===== 战斗探索：DB_Combat_explore_level（62 关，stronghold_id + 三元组奖励）=====
     local function combatExploreState(T)
       local st=T.state
@@ -3434,8 +3448,12 @@ local SWITCH_NEED_LV={[3]=3,[4]=38,[5]=1,[6]=18,[7]=999,[8]=14,[9]=23,[10]=40,[1
     end
     T.handlers['islandexplore.fetchBoxReward']=function(a) return islandBox(T,a) end
     T.handlers['islandexplore.receiveBox']=function(a) return islandBox(T,a) end
-    T.handlers['islandexplore.buySeckill']=function() return {err='ok',ret={err='ok'}} end
-    T.handlers['islandexplore.buyPrivilege']=function() return {err='ok',ret={err='ok'}} end
+    if not rawget(T.handlers,'islandexplore.buySeckill') then
+      T.handlers['islandexplore.buySeckill']=function()return {err='local_product_unavailable',notice='该离线商品未开放，未扣款'}end
+    end
+    if not rawget(T.handlers,'islandexplore.buyPrivilege') then
+      T.handlers['islandexplore.buyPrivilege']=function()return {err='local_product_unavailable',notice='该离线商品未开放，未扣款'}end
+    end
     plog('岛屿探索 已接入（每日次数+4档宝箱原表）')
 
     -- ===== 丛林探索：DB_Jungle_explore_config(3) + Jungle_explore_task(8) =====
@@ -3516,8 +3534,8 @@ local SWITCH_NEED_LV={[3]=3,[4]=38,[5]=1,[6]=18,[7]=999,[8]=14,[9]=23,[10]=40,[1
     plog('丛林探索 已接入（难度配置+8任务）')
 
     -- ===== 城堡探索：DB_Castle_explore（action_max / reward_battle / reward_floor / treasure_free）=====
-    local function castleState(T)
-      local st=T.state
+    local function castleState(T,state)
+      local st=state or T.state
       st.zzCastle=st.zzCastle or {floor=1, action=0, floors={}}
       return st.zzCastle
     end
@@ -3533,6 +3551,7 @@ local SWITCH_NEED_LV={[3]=3,[4]=38,[5]=1,[6]=18,[7]=999,[8]=14,[9]=23,[10]=40,[1
       -- 只覆盖动态字段。之前手写结构缺 positionInfo，客户端 CastleExploreMode:46 直接 pairs(nil)。
       local ret=capturedRet(T,'castleexplore.getCastleInfo') or {}
       ret.floor=tostring(cs.floor or ret.floor or 1)
+      ret.lastTreasureStatus=cs.treasureClaimed and '1'or'0'
       local maxAct=tonumber(cfg and cfg.action_max) or 0
       if maxAct>0 then
         ret.actionNum=tostring(math.max(0,maxAct-(cs.action or 0)))
@@ -3563,44 +3582,45 @@ local SWITCH_NEED_LV={[3]=3,[4]=38,[5]=1,[6]=18,[7]=999,[8]=14,[9]=23,[10]=40,[1
       return {err='ok',ret=ret}
     end
 
-    -- 领取层奖励（reward_floor）
-    T.handlers['castleexplore.fetchFloorReward']=function(args)
-      local cfg=castleCfg()
-      local cs=castleState(T)
-      local idx=math.max(1,tonumber(argN(args,1,1)) or 1)
-      if cs.floors[tostring(idx)] then return {err='already',notice='已领取'} end
-      local items={}
-      local pts=0
-      local rw=cfg and cfg.reward_floor
-      if type(rw)=='table' then
-        for _,e in ipairs(rw) do
-          if type(e)=='table' and tonumber(e[2]) and tonumber(e[3]) then
-            if tonumber(e[2])==0 then pts=pts+tonumber(e[3])
-            else items[#items+1]={item_id=tostring(e[2]),item_template_id=tostring(e[2]),item_num=tostring(e[3])} end
+    local function castleClaim(rpc,args,treasure)
+      local E=require('original/economy');local X=require('original/exchanges')
+      local ok,result=pcall(function()
+        local cfg=assert(castleCfg(),'缺少城堡配置')
+        local s=E.copy(T.state);local cs=castleState(T,s)
+        cs.floors=cs.floors or {}
+        local last=assert(tonumber(cfg.floor))
+        local idx=treasure and last or E.int(argN(args,1),1,last)
+        assert((tonumber(cs.floor)or 1)>idx,'该楼层尚未探索完成')
+        local key=tostring(idx)
+        if treasure then assert(not cs.treasureClaimed,'城堡宝箱已领取')
+        else assert(not cs.floors[key],'该楼层奖励已领取')end
+        local changes,points,items={},0,{}
+        local values=X.parse(treasure and cfg.treasure_free or cfg.reward_floor)
+        assert(#values>0,'原表没有该奖励')
+        for _,v in ipairs(values)do
+          if tonumber(v[1])==56 then points=points+tonumber(v[3])
+          else
+            X.apply(s,{v},1,changes)
+            if tonumber(v[1])==7 then items[#items+1]={item_id=tostring(v[2]),item_template_id=tostring(v[2]),item_num=tostring(v[3])}end
           end
         end
-      end
-      cs.points=(cs.points or 0)+pts
-      cs.floors[tostring(idx)]='1'
-      if #items>0 then
-        pcall(function()
-          local X=require('original/exchanges')
-          for _,it in ipairs(items) do
-            pcall(X.apply,T.state,{{7,tonumber(it.item_id),tonumber(it.item_num)}},1,{})
-          end
-          T.save()
-        end)
-      end
-      pcall(rlog,string.format('CASTLEFLOOR idx=%d items=%d points=%d',idx,#items,pts))
-      return {err='ok',ret={reward={exp='0',silver='0',soul='0',item=items,hero={}},
-        extra_reward={}, err='ok'}}
+        cs.points=(tonumber(cs.points)or 0)+points
+        if treasure then cs.treasureClaimed=true else cs.floors[key]='1'end
+        X.receipt(s,rpc,idx,1);E.commit(T,s,changes)
+        return {reward={exp='0',silver='0',soul='0',item=items,hero={}},extra_reward={},err='ok',
+          lastTreasureStatus=cs.treasureClaimed and '1'or'0'}
+      end)
+      if not ok then return {err='local_castle_reward',notice=tostring(result):match(':%d+: (.*)')or tostring(result)}end
+      return {err='ok',ret=result},function()X.sync(T,true)end
     end
+    T.handlers['castleexplore.fetchFloorReward']=function(args)return castleClaim('castleexplore.fetchFloorReward',args,false)end
 
     -- 探索一层（消耗行动力，推进层数）
     T.handlers['castleexplore.exploreFloor']=function()
       local cfg=castleCfg()
       local cs=castleState(T)
       local maxAct=tonumber(cfg and cfg.action_max) or 0
+      if tonumber(cs.floor or 1)>(tonumber(cfg and cfg.floor)or 0)then return {err='castle_completed',notice='城堡已探索完毕'}end
       if (cs.action or 0)>=maxAct then return {err='no_action',notice='行动力不足'} end
       cs.action=(cs.action or 0)+1
       cs.floor=(cs.floor or 1)+1
@@ -3609,35 +3629,10 @@ local SWITCH_NEED_LV={[3]=3,[4]=38,[5]=1,[6]=18,[7]=999,[8]=14,[9]=23,[10]=40,[1
       return {err='ok',ret={floor=tostring(cs.floor),
         actionNum=tostring(math.max(0,maxAct-cs.action)), err='ok'}}
     end
-    T.handlers['castleexplore.buyActionNum']=function() return {err='ok',ret={err='ok'}} end
-    T.handlers['castleexplore.fetchTreasure']=function()
-      local cfg=castleCfg()
-      local items={}
-      local pts2=0
-      local rw2=cfg and cfg.treasure_free
-      if type(rw2)=='table' then
-        for _,e in ipairs(rw2) do
-          if type(e)=='table' and tonumber(e[2]) and tonumber(e[3]) then
-            if tonumber(e[2])==0 then pts2=pts2+tonumber(e[3])
-            else items[#items+1]={item_id=tostring(e[2]),item_template_id=tostring(e[2]),item_num=tostring(e[3])} end
-          end
-        end
-      end
-      local cs2=castleState(T)
-      cs2.points=(cs2.points or 0)+pts2
-      if #items>0 then
-        pcall(function()
-          local X=require('original/exchanges')
-          for _,it in ipairs(items) do
-            pcall(X.apply,T.state,{{7,tonumber(it.item_id),tonumber(it.item_num)}},1,{})
-          end
-          T.save()
-        end)
-      end
-      pcall(rlog,string.format('CASTLETREASURE items=%d points=%d',#items,pts2))
-      return {err='ok',ret={reward={exp='0',silver='0',soul='0',item=items,hero={}},
-        extra_reward={}, err='ok'}}
+    if not rawget(T.handlers,'castleexplore.buyActionNum')then
+      T.handlers['castleexplore.buyActionNum']=function()return {err='local_product_unavailable',notice='离线版尚未开放购买城堡行动力，未扣款'}end
     end
+    T.handlers['castleexplore.fetchTreasure']=function(args)return castleClaim('castleexplore.fetchTreasure',args,true)end
     plog('城堡探索 已接入')
 
     -- ===== 史莱姆探索：config(3次/天) + reward(9档) + shop(9档) =====
@@ -3841,33 +3836,28 @@ local SWITCH_NEED_LV={[3]=3,[4]=38,[5]=1,[6]=18,[7]=999,[8]=14,[9]=23,[10]=40,[1
     end
 
     local function fetchLevelGift(T,args)
-      local raw=argN(args,1,0)
-      local id=tonumber(raw) or tonumber(tostring(raw):match('(%d+)') or 0)
-      local r=id and dbRow('DB_Celebration_reward',id) or nil
-      if not r then return {err='no_gift',notice='礼包不存在'} end
-      local gs=giftState(T)
-      if gs.got[tostring(id)] then return {err='already',notice='已领取'} end
-      local needLv=tonumber(r.reward_level) or 0
-      local lv=playerLevel(T)
-      if lv<needLv then return {err='level_limit',notice='等级不足'} end
-      local items=parseRewardAny(r.reward_detail)
-      local silver,gold=parseRewardCurrency(r.reward_detail)
-      gs.got[tostring(id)]='1'
-      pcall(function()
-        local u=T.state.responses['user.getUser'].ret
-        if silver>0 then u.silver_num=tostring((tonumber(u.silver_num) or 0)+silver) end
-        if gold>0 then u.gold_num=tostring((tonumber(u.gold_num) or 0)+gold) end
-        if #items>0 then
-          local X=require('original/exchanges')
-          for _,it in ipairs(items) do
-            pcall(X.apply,T.state,{{7,tonumber(it.item_id),tonumber(it.item_num)}},1,{})
-          end
-        end
-        T.save()
+      local E=require('original/economy');local X=require('original/exchanges')
+      local ok,result=pcall(function()
+        local id=E.int(argN(args,1),1,999999)
+        local row=assert(dbRow('DB_Celebration_reward',id),'礼包不存在')
+        local s=E.copy(T.state)
+        local u=s.responses['user.getUser'].ret
+        assert((tonumber(u.level)or 1)>=(tonumber(row.reward_level)or 0),'等级不足')
+        s.zzLevelGift=s.zzLevelGift or {};local gifts=s.zzLevelGift
+        gifts.got=gifts.got or {};local key=tostring(id)
+        assert(not gifts.got[key],'礼包已领取')
+        local changes={}
+        local values=X.parse(row.reward_detail);assert(#values>0,'礼包原表奖励为空')
+        X.apply(s,values,1,changes)
+        gifts.got[key]='1'
+        X.receipt(s,'celebration.fetchReward',id,1);E.commit(T,s,changes)
+        local items=parseRewardAny(row.reward_detail)
+        local silver,gold=parseRewardCurrency(row.reward_detail)
+        return {reward={exp='0',silver=tostring(silver),gold=tostring(gold),soul='0',item=items,hero={}},
+          extra_reward={},err='ok'}
       end)
-      pcall(rlog,string.format('LEVELGIFT id=%d need_lv=%d items=%d silver=%d gold=%d',id,needLv,#items,silver,gold))
-      return {err='ok',ret={reward={exp='0',silver=tostring(silver),soul='0',item=items,hero={}},
-        extra_reward={}, err='ok'}}
+      if not ok then return {err='local_level_gift_rejected',notice=tostring(result):match(':%d+: (.*)')or tostring(result)}end
+      return {err='ok',ret=result},function()X.sync(T,true)end
     end
     T.handlers['celebration.fetchReward']=function(a) return fetchLevelGift(T,a) end
     T.handlers['celebration.receiveReward']=function(a) return fetchLevelGift(T,a) end
@@ -4087,76 +4077,37 @@ local SWITCH_NEED_LV={[3]=3,[4]=38,[5]=1,[6]=18,[7]=999,[8]=14,[9]=23,[10]=40,[1
       plog('月卡领取 已接入')
     end
 
-    -- ===== 每日任务领奖（achieve.obtainReward）=====
-    -- 真表：DB_Daytask（id/needNum/score/reward，reward 形如 "7|440023|3"）
-    --       DB_Daytask_reward（needScore 25/60/100/120 的积分宝箱奖励）
-    -- 状态存在 achieve.getInfo.ret[101][id] = {fn=进度, s=状态}，s=2 表示已领。
-    -- 客户端「领取」原来无 handler → 点了必失败。
+    -- Achievements and active.* daily tasks are independent systems.
     do
-      local function dayApply(st,rewardStr,label)
-        local vals={}
-        for a,b,c in tostring(rewardStr or ''):gmatch('(%d+)|(%d+)|(%d+)') do
-          vals[#vals+1]={tonumber(a),tonumber(b),tonumber(c)}
-        end
-        if #vals==0 then return 0 end
-        local ok,err=pcall(function()
-          local X=require('original/exchanges')
-          X.apply(st,vals,1,{})
-        end)
-        if not ok then
-          pcall(rlog,'DAYTASK_APPLY_ERR '..tostring(label)..' '..tostring(err):sub(1,90))
-          return 0
-        end
-        return #vals
+      local E=require('original/economy');local X=require('original/exchanges')
+      local function overview(s)
+        return X.read(s,'achieve.getInfo',{})
       end
-
+      T.handlers['achieve.getInfo']=function()
+        local r=T.responses['achieve.getInfo']
+        return {err='ok',ret=E.copy(r and r.ret or {})}
+      end
       T.handlers['achieve.obtainReward']=function(args)
-        local id=tonumber(argN(args,1,0)) or 0
-        local st=T.state
-        -- 领取状态自己记（achieve.getInfo 是抓包快照，不在 state 里；改它不会持久化）
-        st.zzDayClaimed=st.zzDayClaimed or {}
-        st.zzDayBox=st.zzDayBox or {}
-        local claimed=st.zzDayClaimed
-        -- 1) 先当"任务奖励"（DB_Daytask）
-        local row=nil
-        pcall(function()
-          local db=require('db/DB_Daytask')
-          row=db.getDataById(id)
+        local ok,result,child=pcall(function()
+          local id=E.int(argN(args,1),1,999999999)
+          local row=assert(dbRow('DB_Achie_table',id),'不是有效成就')
+          local s=E.copy(T.state);local group=tostring(row.child_type)
+          local data=overview(s)
+          local entry=assert(data[group]and data[group][tostring(id)],'尚无该成就进度')
+          assert(tonumber(entry.s)==1,'该成就尚未完成或已领')
+          local rewards=X.parse(row.achie_reward)
+          assert(#rewards>0,'该成就没有可用的原表奖励')
+          local changes={};X.apply(s,rewards,1,changes)
+          entry.s='2'
+          X.receipt(s,'achieve.obtainReward',id,1);E.commit(T,s,changes)
+          return 'ok',group
         end)
-        if row then
-          if claimed[tostring(id)] then
-            return {err='already',notice='该任务已经领过了'}
-          end
-          local n=dayApply(st,row.reward,'task'..id)
-          claimed[tostring(id)]=true
-          st.zzDayScore=(tonumber(st.zzDayScore) or 0)+(tonumber(row.score) or 0)
-          pcall(function() T.save() end)
-          pcall(rlog,string.format('DAYTASK 领取 id=%d 积分+%s 奖励=%d 项 累计积分=%d',
-            id,tostring(row.score),n,tonumber(st.zzDayScore) or 0))
-          return {err='ok',ret={err='ok',id=tostring(id),
-            score=tostring(st.zzDayScore),reward={item_num=tostring(n)}}}
+        if not ok then return {err='local_achievement_reward',notice=tostring(result):match(':%d+: (.*)')or tostring(result)}end
+        return {err='ok',ret=result},function()
+          if AchieveModel and AchieveModel.setAchieve then AchieveModel.setAchieve(E.copy(T.responses['achieve.getInfo'].ret))end
+          X.sync(T,true)
         end
-        -- 2) 再当"积分宝箱"（DB_Daytask_reward）
-        local box=nil
-        pcall(function()
-          local db=require('db/DB_Daytask_reward')
-          box=db.getDataById(id)
-        end)
-        if box then
-          if st.zzDayBox[tostring(id)] then return {err='already',notice='该宝箱已经领过了'} end
-          local need=tonumber(box.needScore) or 0
-          local have=tonumber(st.zzDayScore) or 0
-          if have<need then return {err='no_score',notice='积分不足'} end
-          local n=dayApply(st,box.reward,'box'..id)
-          st.zzDayBox[tostring(id)]=true
-          pcall(function() T.save() end)
-          pcall(rlog,string.format('DAYTASK_BOX 领取 id=%d needScore=%d 奖励=%d 项',id,need,n))
-          return {err='ok',ret={err='ok',id=tostring(id),score=tostring(have),reward={item_num=tostring(n)}}}
-        end
-        pcall(rlog,'DAYTASK 未知 id='..tostring(id))
-        return {err='no_task',notice='任务不存在'}
       end
-      plog('每日任务领奖 已接入')
     end
 
     -- ===== 伙伴装备：穿装备到 equip.<类别> =====
@@ -5193,7 +5144,8 @@ T.__acopyProgress=A
       return packed,won,env.amf3.decode(env.Base64.decodeWithZip(packed))
     end})
     assert(loadfile(wpath()..'fknipirate/Resources/patch/native_recovery_rules.lua'))().install(T)
-    assert(loadfile(wpath()..'fknipirate/Resources/patch/native_welfare_rules.lua'))().install(T)
+    local welfare=assert(loadfile(wpath()..'fknipirate/Resources/patch/native_welfare_rules.lua'))()
+    welfare.install(T)
     local patchDir=wpath()..'fknipirate/Resources/patch/'
     assert(loadfile(patchDir..'native_event_cycle.lua'))().install(T)
     assert(loadfile(patchDir..'native_voucher_economy.lua'))().install(T)
@@ -5202,7 +5154,11 @@ T.__acopyProgress=A
     if arenaOK then arenaLoadout=result else plog('竞技场原生养成接入失败：'..tostring(result))end
     assert(loadfile(patchDir..'native_arena_ladder.lua'))().install(T,PvE,arenaLoadout)
     T.__dailyProgress.installHooks()
+    if T.installOpeningChallengeHooks then T.installOpeningChallengeHooks()end
+    if T.installOpeningLevelWelfareHooks then T.installOpeningLevelWelfareHooks()end
+    if T.installOpeningRouletteHooks then T.installOpeningRouletteHooks()end
     assert(loadfile(wpath()..'fknipirate/Resources/patch/native_vitality.lua'))().install(T)
+    welfare.installProgressRules(T,{switches=buildSwitchList,arg=argN})
 -- hero.resolve（分解武将）不在 native 的 40 个接口内，直接复用 native 的伙伴回收实现，
 -- 避免用另一套“按等级×银币”的自造公式。native 未就绪时不注册，交由原 mod/抓包路径处理。
 if T.handlers['mysteryshop.resolveHero'] then
