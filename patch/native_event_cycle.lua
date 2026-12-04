@@ -2015,8 +2015,97 @@ local function openingActivities(T,web)
 end
 
 function M.install(T)
- installCarnival(T)
+ -- Ensure hero hid allocator stays >= 91000000 (BattleDataUtil.isHero requires hid >= 10000000)
+ -- and auto-heal any existing 7-digit hero hids (e.g. 9000010 from fragment synthesis) on boot.
+ pcall(function()
+  local s=T.state
+  local rs=s and s.responses
+  local heroes=rs and rs['hero.getAllHeroes'] and rs['hero.getAllHeroes'].ret
+  local changed=false
+  if s and (tonumber(s.stoneSerial254)or 0)<91000000 then
+   s.stoneSerial254=91000000
+   changed=true
+  end
+  if type(heroes)=='table'then
+   local remap={}
+   local nextId=math.max(91000000,tonumber(s.stoneSerial254)or 91000000)
+   for k,h in pairs(heroes)do
+    local hidNum=tonumber(k)or (type(h)=='table'and tonumber(h.hid))
+    if hidNum and hidNum>0 and hidNum<10000000 then
+     repeat nextId=nextId+1 until not heroes[tostring(nextId)]
+     remap[tostring(k)]=tostring(nextId)
+    end
+   end
+   if next(remap)then
+    for oldId,newId in pairs(remap)do
+     local h=heroes[oldId]
+     if type(h)=='table'then
+      h.hid=newId
+      heroes[newId]=h
+      heroes[oldId]=nil
+     end
+    end
+    local function patchSlots(arr)
+     if type(arr)~='table'then return end
+     for k,v in pairs(arr)do
+      local mapped=remap[tostring(v)]
+      if mapped then arr[k]=mapped end
+     end
+    end
+    for _,fkey in ipairs({'formation.getSquad','formation.getFormation','formation.getBench','formation.getBenchFmt','formation.getExtra'})do
+     if rs[fkey] and type(rs[fkey].ret)=='table'then patchSlots(rs[fkey].ret)end
+    end
+    local assist=rs['formation.getAssistHeros'] and rs['formation.getAssistHeros'].ret
+    if type(assist)=='table'then
+     for _,slot in pairs(assist)do
+      if type(slot)=='table'then
+       for _,v in pairs(slot)do
+        if type(v)=='table'and v.hid and remap[tostring(v.hid)]then v.hid=remap[tostring(v.hid)]end
+       end
+      end
+     end
+    end
+    s.stoneSerial254=math.max(tonumber(s.stoneSerial254)or 91000000,nextId)
+    changed=true
+    if _G.ORIGINAL_LOG then pcall(_G.ORIGINAL_LOG,'HERO_HID_MIGRATE_8DIGIT count='..tostring(nextId-91000000))end
+   end
+  end
+  if changed and T.save then pcall(T.save)end
+ end)
  installLevelWelfare(T)
+ installCarnival(T)
+ local function openingAccountEarly()
+  local u=T.responses and T.responses['user.getUser'] and T.responses['user.getUser'].ret
+  local lv=tonumber(u and u.level)or 0
+  return lv>=1 and lv<=70
+ end
+ pcall(function()
+  local E=require('original/economy')
+  require('script/module/newServerReward/OpenServerModel')
+  local function feedCarnival()
+   local fn=rawget(T.handlers,'weekweal.getInfo')
+   local r=fn and fn()
+   if r and r.err=='ok'and type(r.ret)=='table'and next(r.ret)and OpenServerModel and OpenServerModel.setStatusData then
+    OpenServerModel.setStatusData(E.copy(r.ret))
+    return r.ret
+   end
+  end
+  feedCarnival()
+  if OpenServerModel and OpenServerModel.isClosed then
+   local origIsClosed=OpenServerModel.isClosed
+   OpenServerModel.isClosed=function(...)
+    if openingAccountEarly()then
+     local data=feedCarnival()
+     if data then
+      local cur=OpenServerModel.getCurDay and tonumber(OpenServerModel.getCurDay())or 1
+      local close=tonumber(data.CLOSEDAY)or 9
+      if cur>=1 and cur<close then return false end
+     end
+    end
+    return origIsClosed(...)
+   end
+  end
+ end)
  installOpeningShops(T)
  installOpeningLogin(T)
  local A=assert(ActivityConfigUtil)
@@ -2031,11 +2120,29 @@ function M.install(T)
  local openingOnly={propertyDiscount=true,srcexchange=true,rechargegift=true,oneRecharge=true,
   weeklyFund=true,pandashop=true,baqiexpress=true,badgeExchange=true,goldenRoulette=true,chestfall=true,
   monthlyFund=true,navigationFund=true,spend=true,equipmentDiscount=true,conchDiscount=true,
-  treasureDiscount=true,exclusiveDiscount=true}
+  treasureDiscount=true,exclusiveDiscount=true,limitLegendSwap=true,legendSwap=true}
  local function openingAccount()
   local level=tonumber(T.responses['user.getUser'].ret.level)or 0
   return level>=1 and level<=70
  end
+ pcall(function()
+  local okL,LS=pcall(require,'original/legendswap')
+  if okL and type(LS)=='table'and type(LS.tick)=='function'then
+   local origTick=LS.tick
+   LS.tick=function(...)
+    if openingAccount()then return end
+    return origTick(...)
+   end
+  end
+  require('script/module/wonderfulActivity/legendSwap/LegendSwapModel')
+  if LegendSwapModel and LegendSwapModel.isActivityOpen then
+   local origLegendOpen=LegendSwapModel.isActivityOpen
+   LegendSwapModel.isActivityOpen=function(...)
+    if openingAccount()then return false end
+    return origLegendOpen(...)
+   end
+  end
+ end)
  local function refresh(key,...)
   local fromOpening=openingConfig(key)or openingDiscount(key)
   if fromOpening then return fromOpening end

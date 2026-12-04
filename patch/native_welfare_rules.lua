@@ -75,8 +75,13 @@ end
 local function grantHero(s, E, htid, count, addedHeroes)
   local heroes = s.responses['hero.getAllHeroes'].ret
   local book = s.responses['hero.getHeroBook'] and s.responses['hero.getHeroBook'].ret
+  if num(s.stoneSerial254) < 91000000 then s.stoneSerial254 = 91000000 end
   for _ = 1, math.max(1, count) do
-    local hid = tostring(E.nextId(s))
+    local id = E.nextId(s)
+    if id < 10000000 then id = 91000000 + (id % 1000000) end
+    while heroes[tostring(id)] do id = id + 1 end
+    s.stoneSerial254 = math.max(num(s.stoneSerial254), id)
+    local hid = tostring(id)
     local h = makeCleanHero(hid, htid)
     heroes[hid] = h
     addedHeroes[#addedHeroes + 1] = h
@@ -800,7 +805,7 @@ local function installProgressRules(T, deps)
     if changed then E.commit(T,s)end
     return E.copy(T.responses['vipsend.getVipSendInfo'])
   end
-  T.handlers['vipsend.recVipSendReward']=function(args)
+  local function claimVipSend(args)
     local ok,err=pcall(function()
       local id=E.int(deps.arg(args,1),1,100000)
       require('db/DB_Vip_exp')
@@ -817,7 +822,7 @@ local function installProgressRules(T, deps)
       end
       if exp>0 then gainVip(s,exp)end
       info.va_info.reward[key]='1'
-      X.receipt(s,'vipsend.recVipSendReward',id,1);E.commit(T,s,changes)
+      X.receipt(s,'vipsend.fetchVipSendReward',id,1);E.commit(T,s,changes)
     end)
     if not ok then return {err='local_vipsend_rejected',notice=tostring(err):match(':%d+: (.*)')or tostring(err)}end
     return {err='ok',ret='ok'},function()
@@ -826,6 +831,8 @@ local function installProgressRules(T, deps)
       X.sync(T,true)
     end
   end
+  T.handlers['vipsend.fetchVipSendReward']=claimVipSend
+  T.handlers['vipsend.recVipSendReward']=claimVipSend
   local function extra(args,remove)
     local ok,value=pcall(function()
       local hid=remove and 0 or E.int(deps.arg(args,1),1,9007199254740991)

@@ -1,15 +1,15 @@
 {
   "schema": 1,
-  "version": "20261204-190704-679ae798b420",
-  "bundle_sha256": "679ae798b4201da642cdfa550a75525d1d279f1c974638a18bc4a60285c963db",
-  "source_commit": "ae25320",
-  "generated_at": "2026-12-04 19:07:04 +0800",
+  "version": "20261204-193943-735d316eca61",
+  "bundle_sha256": "735d316eca619aa867da8ea71991ced453e81c229949c3e56ac82880975408ec",
+  "source_commit": "4d757f2",
+  "generated_at": "2026-12-04 19:39:43 +0800",
   "files": [
     {
       "name": "boot.lua",
       "path": "patch/boot.lua",
-      "bytes": 236543,
-      "sha256": "5781a5116fbb008f87d394a1203f36b34f6f5969a9585e2309e267806ed665f3"
+      "bytes": 236960,
+      "sha256": "7554b8a641377b9238cf41294fb5becede6015e1526ee7e4c0465b0f8b30910c"
     },
     {
       "name": "data_drop.lua",
@@ -32,8 +32,8 @@
     {
       "name": "native_event_cycle.lua",
       "path": "patch/native_event_cycle.lua",
-      "bytes": 83011,
-      "sha256": "9290a942cb665857e70acd973713bf9a93fed531f48c1d281fe16ced1d5bc144"
+      "bytes": 86871,
+      "sha256": "015cccaa2ac5d0bc163030c88f0e68e5544535124f8ed1f3de3ada7cb4d772b8"
     },
     {
       "name": "native_pve_snake.lua",
@@ -68,8 +68,8 @@
     {
       "name": "native_welfare_rules.lua",
       "path": "patch/native_welfare_rules.lua",
-      "bytes": 38705,
-      "sha256": "e6f5cb62eb443b042a84030f63cc4fb24a7c27a3a3f7e9e1b7f5ed40c9d68fd1"
+      "bytes": 39060,
+      "sha256": "dbdd21e6bd2e4ebab4e42e590e1a515e18edf55d33615e8949c02690f4dd855d"
     },
     {
       "name": "pve_balance.lua",

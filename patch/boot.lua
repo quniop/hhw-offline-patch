@@ -1820,12 +1820,21 @@ wrap('original/transport',function(T)
       local function bindBox(rpc,kind,awake)
         T.handlers[rpc]=function(args)
           local ok,result,difficulty=pcall(function()
-            local copyId=E.int(argN(args,1),1,99999999)
+            local first,second,third=tonumber(argN(args,1)),tonumber(argN(args,2)),tonumber(argN(args,3))
+            local copyId,id,d=first,second,third or 1
+            if not awake and kind=='pass' and first then
+              local directCopy=dbRow('DB_Copy',first)
+              local directBase=dbRow('DB_Stronghold',first)
+              if (not directCopy) and directBase and tonumber(directBase.copy_id) then
+                copyId=tonumber(directBase.copy_id)
+                id=first
+                d=second or 1
+              end
+            end
+            copyId=E.int(copyId,1,99999999)
             local cfg=assert(dbRow(awake and 'DB_Disillusion_copy'or'DB_Copy',copyId),'副本配置不存在')
-            local second,third=tonumber(argN(args,2)),tonumber(argN(args,3))
-            local id,d=second,third or 1
             if awake then d=1
-            elseif kind=='pass'and second and second<=3 and third and third>3 then id,d=third,second
+            elseif kind=='pass'and id and id<=3 and third and third>3 then id,d=third,id
             elseif kind=='star'and third and itemCopy and tonumber(itemCopy.copyID)==copyId
                 and second==tonumber(itemCopy.copyDifficulty)and third~=second then id,d=third,second end
             d=E.int(d,1,3)
