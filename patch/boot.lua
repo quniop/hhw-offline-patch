@@ -1,7 +1,9 @@
 -- [patch] boot.lua v11 —— 副本：战斗 + 奖励 + 星级 + 进度回写
 local function wpath() return CCFileUtils:sharedFileUtils():getWritablePath() end
+local _DBG_FLAG=nil
+local function isDbg() if _DBG_FLAG==nil then local f=io.open(wpath()..'zz-debug.flag','rb') _DBG_FLAG=(f~=nil) if f then f:close() end end return _DBG_FLAG end
 local function plog(m) local f=io.open(wpath()..'patch-boot.log','a') if f then f:write(os.date('%H:%M:%S')..' '..tostring(m)..'\n');f:close() end end
-local function rlog(m) local f=io.open(wpath()..'rpc-log.txt','a') if f then f:write(os.date('%H:%M:%S')..' '..tostring(m)..'\n');f:close() end end
+local function rlog(m) if not isDbg() then return end local f=io.open(wpath()..'rpc-log.txt','a') if f then f:write(os.date('%H:%M:%S')..' '..tostring(m)..'\n');f:close() end end
 
 local function argN(args,i,d)
   if type(args)=='table' and args.plain then
