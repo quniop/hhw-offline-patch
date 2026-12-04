@@ -4352,6 +4352,12 @@ local SWITCH_NEED_LV={[3]=3,[4]=38,[5]=1,[6]=18,[7]=999,[8]=14,[9]=23,[10]=40,[1
     -- I2：热执行。调度器每秒轮询 zz-cmd.txt，内容一变即执行，改完 push 即生效、不用重启。
     --   zz-cmd.txt 语法：每行一条，`rpc.name|arg1,arg2`；行首加 `dump:` 则把返回结构打到日志
     pcall(function()
+      local function debugEnabled()
+        local flag=io.open(wpath()..'zz-debug.flag','rb')
+        if flag then flag:close();return true end
+        return false
+      end
+      if not debugEnabled() then return end
       local director
       if cc and cc.Director and cc.Director.getInstance then director=cc.Director:getInstance() end
       if not director and CCDirector and CCDirector.sharedDirector then director=CCDirector:sharedDirector() end
@@ -4390,7 +4396,9 @@ local SWITCH_NEED_LV={[3]=3,[4]=38,[5]=1,[6]=18,[7]=999,[8]=14,[9]=23,[10]=40,[1
       end
 
       local lastBody=nil
-      sch:scheduleScriptFunc(function()
+      local debugTicket
+      debugTicket=sch:scheduleScriptFunc(function()
+        if not debugEnabled() then sch:unscheduleScriptEntry(debugTicket);return end
         pcall(function()
           local body,path=readCmd()
           if not body then return end

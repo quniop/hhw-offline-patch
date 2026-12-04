@@ -1,15 +1,15 @@
 {
   "schema": 1,
-  "version": "20261204-134339-949afcfde860",
-  "bundle_sha256": "949afcfde86008552dbff34720e4627d32e235ea53335bb6f02c99c94756796f",
-  "source_commit": "f767e4f",
-  "generated_at": "2026-12-04 13:43:39 +0800",
+  "version": "20261204-141232-911123811db7",
+  "bundle_sha256": "911123811db7ce7582e7a1fe00cb12264d95d3ce88996fce2470b4a1eaf40158",
+  "source_commit": "0189e06",
+  "generated_at": "2026-12-04 14:12:32 +0800",
   "files": [
     {
       "name": "boot.lua",
       "path": "patch/boot.lua",
-      "bytes": 231606,
-      "sha256": "ce44897c05488df0e0eb2ed142074232d7db429372a47664cbf27c65a473376d"
+      "bytes": 231946,
+      "sha256": "fdc11fc843f31e380120b07f220615ebb58b2ea9bec5d7fdb7e48d7be2349425"
     },
     {
       "name": "data_drop.lua",
@@ -62,8 +62,8 @@
     {
       "name": "native_voucher_economy.lua",
       "path": "patch/native_voucher_economy.lua",
-      "bytes": 21169,
-      "sha256": "a20eee0d81bc26a5b6a0e58c398128bb154b54caf1450311f9745b7b01d1227a"
+      "bytes": 39388,
+      "sha256": "8ed5894f865e15cfe498edfa4d481cfa6bdbe4c7071f2a7a31f47fe1b89e91d4"
     },
     {
       "name": "native_welfare_rules.lua",

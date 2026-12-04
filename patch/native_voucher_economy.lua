@@ -390,10 +390,11 @@ local function installViews(T)
  local patchSea=originalRewards.patchUI
  local priorPay,payWrapper
  local function seaUI()
-  priorPay=Platform.pay
+  local delegate=Platform.pay
+  priorPay=delegate
   payWrapper=function(amount,id,...)
    local row=sea[tonumber(id)]
-   if not row then return priorPay(amount,id,...)end
+   if not row then return delegate(amount,id,...)end
    return confirm(T,cost(row.gift_value),'购买该海皇礼包',function()
     local gift=tonumber(id)
     Network.rpc(function(_,reply,ok)
@@ -468,14 +469,214 @@ local function installViews(T)
   RelicExplorationChargeView.cellAtIndex=function(self,lsv,idx)
    prior(self,lsv,idx)
    local button=lsv:getItem(idx).item.BTN_BUY
-   -- The exact cost is shown on the confirmation, not inferred from list position.
-   UIHelper.titleShadow(button,'航海币购买')
+   local gift=self._datas and self._datas[idx+1]
+   local price=gift and gift.db and tonumber(gift.db.gift_cost)
+   UIHelper.titleShadow(button,price and price>0 and (cost(price)..'航海币')or '航海币购买')
   end
  end
- if PlanActivityDBUtil then PlanActivityDBUtil._offlinePlanPrice302=true end
- if PlanActivityBattlePassBuyView then PlanActivityBattlePassBuyView._offlinePlanPrice302=true end
+ local function hookModule(modName,patchFn)
+  local prev=package.preload[modName]
+  if prev then
+   package.preload[modName]=function(...)
+    local res=prev(...)
+    pcall(patchFn)
+    return res
+   end
+  end
+  if package.loaded[modName]then pcall(patchFn)end
+ end
+ local function patchWeekMonthSupplyView()
+  if not WeekMonthSupplyView or WeekMonthSupplyView._voucherPriceUI then return end
+  WeekMonthSupplyView._voucherPriceUI=true
+  local oldTab=WeekMonthSupplyView.cellAtTabIndex
+  WeekMonthSupplyView.cellAtTabIndex=function(self,lsv,idx)
+   oldTab(self,lsv,idx)
+   local index=idx+1
+   local list=self.configDB and self.configDB.data
+   if list and index<=table.count(list)then
+    local db=list[index]
+    local p=db and tonumber(db.true_price)
+    if p and p>0 then UIHelper.titleShadow(lsv:getItem(idx).item.BTN_TAB1,cost(p)..'币')end
+   end
+  end
+  local oldRefresh=WeekMonthSupplyView.refreshUI
+  WeekMonthSupplyView.refreshUI=function(self,...)
+   oldRefresh(self,...)
+   local list=self.configDB and self.configDB.data
+   if list and self.tabIndex and self.phaseNum and self.tabIndex<=self.phaseNum then
+    local db=list[self.tabIndex]
+    local p=db and tonumber(db.true_price)
+    if p and p>0 then
+     UIHelper.titleShadow(self._mainLayer.BTN_BUY,cost(p)..'航海币')
+     local orig=tonumber(db.normal_price)or p
+     self._mainLayer.TFD_NUM:setText('原价'..tostring(orig)..'元')
+    end
+   end
+  end
+ end
+ local function patchIAPView()
+  if not IAPView or IAPView._voucherPriceUI then return end
+  IAPView._voucherPriceUI=true
+  local oldInitIAP=IAPView.initIAP
+  IAPView.initIAP=function(self,...)
+   oldInitIAP(self,...)
+   local chargeLSV=self._mainLayer and self._mainLayer.LSV_RECHARGE
+   if not chargeLSV then return end
+   local monthCell=chargeLSV:getItem(0)
+   if monthCell then
+    for _,key in ipairs({'LAY_MONTH_CARD_30','LAY_MONTH_CARD_90','LAY_MONTH_CARD_BAG'})do
+     local item=monthCell[key]
+     local btn=item and item.BTN_RECHARGE
+     local v=btn and btn.tData
+     if v then
+      if v.bVipCard then
+       local p=tonumber(v.consume_money)or num(row('Vip_card',1).rmb)
+       UIHelper.titleShadow(btn,cost(p)..'航海币')
+      elseif num(v.is_elf)>0 then
+       UIHelper.titleShadow(btn,'暂未开放')
+      elseif tonumber(v.consume_money)and tonumber(v.consume_money)>0 then
+       UIHelper.titleShadow(btn,cost(v.consume_money)..'航海币')
+      end
+     end
+    end
+   end
+   local rows=math.ceil(#(self.chargeList or {})/3)
+   for i=1,rows do
+    local cell=chargeLSV:getItem(i)
+    if cell then
+     for m=1,3 do
+      local item=cell['LAY_MONTH_CARD'..m]
+      local btn=item and item.BTN_RECHARGE
+      local d=btn and btn.tData
+      if d then
+       if num(d.is_item)>0 or d.is_item==true then
+        UIHelper.titleShadow(btn,'暂未开放')
+       elseif tonumber(d.consume_money)and tonumber(d.consume_money)>0 then
+        UIHelper.titleShadow(btn,cost(d.consume_money)..'航海币')
+       end
+      end
+     end
+    end
+   end
+  end
+  local oldVoucher=IAPView.initVoucherList
+  IAPView.initVoucherList=function(self,...)
+   oldVoucher(self,...)
+   local lsv=self._mainLayer and self._mainLayer.LSV_NAVIGATION_CURRENCY
+   local tData=IAPData and IAPData.getVoucherList and IAPData.getVoucherList()or {}
+   local cellCount=math.ceil(#tData/3)
+   for i=0,cellCount-1 do
+    local cell=lsv and lsv:getItem(i)
+    if cell then
+     for j=1,3 do
+      local item=cell['LAY_NAVIGATION_CURRENCY'..j]
+      if item and item.BTN_RECHARGE then UIHelper.titleShadow(item.BTN_RECHARGE,'活动获取')end
+     end
+    end
+   end
+  end
+ end
+ local function patchDailyMallView()
+  if not DailyMallView or DailyMallView._voucherPriceUI then return end
+  DailyMallView._voucherPriceUI=true
+  local oldReload=DailyMallView.reload
+  DailyMallView.reload=function(self,...)
+   local reload=UIHelper.reloadListView
+   local target=self._mainLayer and self._mainLayer.LSV_MAIN
+   local datas=DailyMallModel and DailyMallModel.getDatas and DailyMallModel.getDatas(self._tab)or {}
+   UIHelper.reloadListView=function(lsv,count,update,...)
+    if lsv==target and type(update)=='function'then
+     local base=update
+     update=function(inner,idx,...)
+      base(inner,idx,...)
+      local entry=datas[idx+1]
+      local db=entry and entry.data
+      local p=db and tonumber(db.price)
+      if p and p>0 then
+       local cell=inner:getItem(idx)
+       cell=cell and cell.item
+       if cell and cell.BTN_BUY_CHARGE then
+        cell.BTN_BUY_CHARGE:setTitleText(cost(p)..'航海币')
+        UIHelper.titleShadow(cell.BTN_BUY_CHARGE)
+       end
+      end
+     end
+    end
+    return reload(lsv,count,update,...)
+   end
+   local ok,err=pcall(oldReload,self,...)
+   UIHelper.reloadListView=reload
+   if not ok then error(err,0)end
+  end
+ end
+ hookModule('script/module/wonderfulActivity/weekMonthSupply/WeekMonthSupplyView',patchWeekMonthSupplyView)
+ hookModule('script/module/IAP/IAPView',patchIAPView)
+ hookModule('script/module/SpecialMall/DailyMall/DailyMallView',patchDailyMallView)
+ if DailyMallCtrl and DailyMallCtrl.onBuy and not DailyMallCtrl._voucherConfirm then
+  DailyMallCtrl._voucherConfirm=true
+  local oldDailyBuy=DailyMallCtrl.onBuy
+  DailyMallCtrl.onBuy=function(data)
+   local p=data and data.data and tonumber(data.data.price)
+   if p and p>0 then
+    return confirm(T,cost(p),'购买该日常礼包',function()oldDailyBuy(data)end)
+   end
+   return oldDailyBuy(data)
+  end
+ end
+ if FesRevelView and FesRevelView.showOneCharge and not FesRevelView._voucherPriceUI then
+  FesRevelView._voucherPriceUI=true
+  local oldOneCharge=FesRevelView.showOneCharge
+  FesRevelView.showOneCharge=function(self,...)
+   local reload=UIHelper.reloadListView
+   UIHelper.reloadListView=function(list,count,update,...)
+    if self.layMain and list==self.layMain.LSV_MAIN and type(update)=='function'then
+     local base=update
+     update=function(inner,idx,...)
+      base(inner,idx,...)
+      local cell=inner:getItem(idx)
+      cell=cell and cell.item
+      if cell then
+       if cell.TFD_CELL_2 then cell.TFD_CELL_2:setText('已下架')end
+       if cell.BTN_GET_REWARD then UIHelper.titleShadow(cell.BTN_GET_REWARD,'已下架')end
+      end
+     end
+    end
+    return reload(list,count,update,...)
+   end
+   local ok,err=pcall(oldOneCharge,self,...)
+   UIHelper.reloadListView=reload
+   if not ok then error(err,0)end
+  end
+ end
+ if FesRevelCtrl then
+  FesRevelCtrl.onRecharge=function(_,event)
+   if event==TOUCH_EVENT_ENDED then show('旧节日直购已下架')end
+  end
+ end
+ local function patchPlanPriceUI()
+  if PlanActivityDBUtil then PlanActivityDBUtil._offlinePlanPrice302=true end
+  if PlanActivityBattlePassBuyView then
+   PlanActivityBattlePassBuyView._offlinePlanPrice302=true
+   if not PlanActivityBattlePassBuyView._voucherPriceUI and type(PlanActivityBattlePassBuyView.addBtnEvent)=='function'then
+    PlanActivityBattlePassBuyView._voucherPriceUI=true
+    local base=PlanActivityBattlePassBuyView.addBtnEvent
+    PlanActivityBattlePassBuyView.addBtnEvent=function(view,...)
+     base(view,...)
+     local btn=view._mainLayer and view._mainLayer.BTN_BUY
+     local p=view._passDb and tonumber(view._passDb.buy_price)
+     if btn and p and p>0 then
+      if btn.img_buy_num then btn.img_buy_num:setEnabled(false)end
+      btn:setTitleText(cost(p)..'航海币')
+      UIHelper.titleShadow(btn)
+     end
+    end
+   end
+  end
+ end
+ patchPlanPriceUI()
  local prior=T.handlers['planactivity.getInfo']
  T.handlers['planactivity.getInfo']=function(args,...)
+  patchPlanPriceUI()
   local r,after=prior(args,...)
   local plan=tonumber(E.arg(args,1))
   if type(r)=='table'and r.err=='ok'and type(r.ret)=='table'and r.ret.bounty_info and plan then
@@ -494,6 +695,238 @@ local function installViews(T)
   return r,after
  end
 end
+-- Native paid edges not covered by the normal visible gold SKU.
+local BOUNTY_GOLD,BOUNTY_SKU=980,352 -- BountyOrderSeniorBuy.onBuyOrder -> Platform.pay
+local function bindPaidEdges(T)
+ local function newOrder(name,id,yuan,amount)
+  return {kind='gift',id=id,amount=amount or (yuan*10),operation=name,voucherCost=cost(yuan)}
+ end
+ local function purchase(name,operation)
+  T.handlers[name]=function(args)
+   local ok,out,amount,refresh=pcall(operation,args)
+   if not ok then return fail(out)end
+   return {err='ok',ret=out},function()
+    sync(T,amount)
+    if refresh then refresh()end
+   end
+  end
+ end
+ local function transact(order,action)
+  local s=E.copy(T.state);local changes={}
+  paidProgress(T,s,order,changes)
+  local ret,refresh=action(s,changes)
+  X.receipt(s,order.operation,order.id,1)
+  local entry=s.localExchanges.orders[#s.localExchanges.orders]
+  entry.voucherCost=order.voucherCost;entry.actualPrice=0;entry.vipExperience=order.amount
+  E.commit(T,s,changes)
+  return ret,order.amount,refresh
+ end
+ local function cardRow()return row('Vip_card',1)end
+ local function refreshCard()
+  if VipCardModel and VipCardModel.setVipCardPersonalInfo then
+   VipCardModel.setVipCardPersonalInfo(E.copy(T.responses['monthcard.getInfo'].ret))
+  end
+ end
+ purchase('monthcard.buy',function()
+  local cfg=cardRow()
+  local now=os.time()
+  return transact(newOrder('monthcard.buy',num(cfg.itemId),money(cfg.rmb),num(cfg.gold)),function(s,c)
+   local m=X.read(s,'monthcard.getInfo',{})
+   if num(m.due_time)>now then assert(num(cfg.can_rebuy)==1,'月卡仍然生效')end
+   local days=E.int(cfg.continueTime,1,366)
+   m.due_time=tostring(math.max(now,num(m.due_time))+days*86400)
+   m.buy_time=tostring(now);m.uid=s.responses['user.getUser'].ret.uid
+   m.prize_num=m.prize_num or '0'
+   m.reward_time=m.reward_time or '0'
+   m.reward_num=tostring(num(m.reward_num)+days)
+   X.apply(s,{{3,0,num(cfg.gold)}},1,c) -- IAPView shows this as the one-time gift
+   return E.copy(m),refreshCard
+  end)
+ end)
+ local function claimCard()
+  local ok,res=pcall(function()
+   local s=E.copy(T.state);local m=X.read(s,'monthcard.getInfo',{})
+   local now=os.time()
+   assert(num(m.buy_time)>0 and num(m.due_time)>now and num(m.reward_num)>0,'月卡未开通或已到期')
+   assert(os.date('!%Y-%m-%d',num(m.reward_time)+28800)~=day(),'今天已经领取过了')
+   local cfg=cardRow();local c={};local reward=X.parse(cfg.cardReward)
+   X.apply(s,reward,1,c)
+   local gold=0
+   for _,v in ipairs(reward)do if v[1]==3 then gold=gold+v[3]end end
+   m.reward_time=tostring(now);m.reward_num=tostring(num(m.reward_num)-1)
+   m.prize_num=tostring(num(m.prize_num)+1)
+   X.receipt(s,'monthcard.getPrize',num(cfg.itemId),1);E.commit(T,s,c)
+   return {err='ok',reward={exp='0',silver='0',soul='0',gold=tostring(gold),item={},hero={}},info=E.copy(m)}
+  end)
+  if not ok then return fail(res)end
+  return {err='ok',ret=res},function()X.sync(T,true);refreshCard()end
+ end
+ T.handlers['monthcard.getPrize']=claimCard
+ T.handlers['monthcard.getReward']=claimCard
+ local function bountyPaid(s,info)
+  return num(info.round_start)>0 and tostring(info.round_start)==s.localVoucherBountyRound
+ end
+ local function bountyAvailable()
+  local ok,open=pcall(function()return BountyOrderDBUtil.isOpen()end)
+  assert(ok and open,'本期赏金令未开放')
+ end
+ purchase('bountyorder.buyadvance',function()
+  bountyAvailable()
+  local info=T.responses['bountyorder.getInfo'].ret
+  assert(num(info.round_start)>0 and not bountyPaid(T.state,info),'本期高级赏金令已开通或无有效期数')
+  return transact(newOrder('bountyorder.buyadvance',BOUNTY_SKU,BOUNTY_GOLD/10,BOUNTY_GOLD),function(s)
+   local m=X.read(s,'bountyorder.getInfo',{})
+   s.localVoucherBountyRound=tostring(m.round_start);m.buy_advance='1'
+   return 'ok',function()
+    if BountyOrderRequest and BountyOrderRequest.getInfo then BountyOrderRequest.getInfo(function()end)end
+   end
+  end)
+ end)
+ T.handlers['bountyorder.getInfo']=function()
+  local info=E.copy(T.responses['bountyorder.getInfo'])
+  info.ret.buy_advance=bountyPaid(T.state,info.ret)and '1'or '0'
+  return info
+ end
+ T.handlers['bountyorder.getStageReward']=function(args)
+  local ok,err=pcall(function()
+   bountyAvailable()
+   local id=E.int(E.arg(args,1),1,1000)
+   local schedule=BountyOrderDBUtil.getSchedule()
+   assert(schedule[id],'赏金令档位不存在')
+   local s=E.copy(T.state);local info=X.read(s,'bountyorder.getInfo',{})
+   assert(num(info.exp)>=num(schedule[id][1]),'赏金积分尚未达标')
+   info.reward=info.reward or {}
+   local key=tostring(id+1);local got=num(info.reward[key]);local premium=bountyPaid(s,info)
+   assert(got<2 and (got==0 or premium),'该档奖励已领或需要开通高级赏金令')
+   local rewards=BountyOrderDBUtil.getRewardTransition()
+   local changes={}
+   if got==0 then for _,entry in ipairs(rewards.reward[id]or {})do X.apply(s,{entry},1,changes)end end
+   if premium then
+    for _,entry in ipairs(rewards.premiumReward[id]or {})do X.apply(s,{entry},1,changes)end
+   end
+   info.reward[key]=premium and '2'or '1'
+   X.receipt(s,'bountyorder.getStageReward',id,1);E.commit(T,s,changes)
+  end)
+  if not ok then return fail(err)end
+  return {err='ok',ret='ok'},function()X.sync(T,true)end
+ end
+ T.handlers['bountyorder.buyExp']=function()return fail('离线版不出售赏金积分，请通过任务获得')end
+ local function submit(name,args)
+  Network.rpc(function(_,reply,ok)if ok then show('兑换成功')end end,
+   name,name,args,true)
+ end
+ local baseConfirm=R.confirm
+ R.confirm=function(kind,product)
+  if kind=='gold'and product then
+   if product.bVipCard then
+    local cfg=cardRow()
+    return confirm(T,cost(cfg.rmb),'兑换月卡',function()submit('monthcard.buy')end)
+   end
+   if num(product.is_elf)>0 then show('该精灵直购不在离线版开放，未扣航海币');return false end
+   if num(product.is_item)>0 or product.is_item==true then show('该充值页道具不在本期离线商品列表，未扣航海币');return false end
+  end
+  return baseConfirm(kind,product)
+ end
+ local prepay=Platform.pay
+ Platform.pay=function(amount,id,...)
+  if tonumber(id)==BOUNTY_SKU and tonumber(amount)==BOUNTY_GOLD then
+   return confirm(T,cost(BOUNTY_GOLD/10),'开通高级赏金令',function()submit('bountyorder.buyadvance')end)
+  end
+  local cfg=tonumber(id)==10 and cardRow()or nil
+  if cfg and tonumber(id)==num(cfg.itemId)and tonumber(amount)==num(cfg.gold)then
+   return confirm(T,cost(cfg.rmb),'兑换月卡',function()submit('monthcard.buy')end)
+  end
+  return prepay(amount,id,...)
+ end
+ local baseConsole=rawget(T.handlers,'console.execute')
+ T.handlers['console.execute']=function(args,...)
+  local text=E.arg(args,1)
+  if type(text)=='string'and text:lower():match('^%s*bountyorder%s+buyadvance%s*$')then
+   confirm(T,cost(BOUNTY_GOLD/10),'开通高级赏金令',function()submit('bountyorder.buyadvance')end)
+   return {err='ok',ret='ok'}
+  end
+  if type(text)=='string'and text:lower():match('^%s*addgoldorder')then
+   return fail('离线充值请从充值页使用航海币兑换')
+  end
+  if baseConsole then return baseConsole(args,...)end
+  return fail('该操作未开放')
+ end
+ local retrieve=rawget(T.handlers,'specialmall.retrieveLocalGift')
+ if retrieve then
+  T.handlers['specialmall.retrieveLocalGift']=function(args,...)
+   local id=tonumber(E.arg(args,1))
+   local ok,config=pcall(row,'Special_mall_gift',id)
+   if not ok then return fail(config)end
+   local quoted,order=pcall(newOrder,'specialmall.retrieveLocalGift',id,config.price)
+   if not quoted then return fail(order)end
+   local function used(state)
+    local r=state.responses['specialmall.getGiftRetrieveInfo']
+    local group=r and r.ret.limited_gift_info.new_func_gift[tostring(config.group_id)]
+    return group and group.buy_info and num(group.buy_info[tostring(id)])or 0
+   end
+   local old=used(T.state)
+   local can,reason=pcall(check,T.state,order.voucherCost)
+   if not can then return fail(reason)end
+   local ran,reply,after,paid=withCommit(T,function(s)return used(s)==old+1 end,
+    function(s,c)
+     paidProgress(T,s,order,c)
+     X.receipt(s,order.operation,id,1)
+     s.localExchanges.orders[#s.localExchanges.orders].voucherCost=order.voucherCost
+    end,retrieve,args,...)
+   if not ran then return fail(reply)end
+   if not paid and reply and reply.err=='ok'then return fail('礼包未结算，未扣航海币')end
+   if not paid then return reply,after end
+   return reply,function()if after then after()end;sync(T,order.amount)end
+  end
+ end
+ local dailyBuy=rawget(T.handlers,'specialmall.buyDailyGift')
+ if dailyBuy then
+  T.handlers['specialmall.buyDailyGift']=function(args,...)
+   local id=tonumber(E.arg(args,1))
+   local ok,config=pcall(row,'Special_mall_gift_day',id)
+   if not ok then return fail(config)end
+   local p=tonumber(config.price)or 0
+   if p<=0 then return dailyBuy(args,...)end
+   local countOk,count=pcall(E.int,E.arg(args,2,1),1,100)
+   if not countOk then return fail(count)end
+   local n=cost(p,count)
+   local can,reason=pcall(check,T.state,n)
+   if not can then return fail(reason)end
+   local start=seq(T.state)
+   local order={kind='gift',operation='specialmall.buyDailyGift',id=id,amount=math.floor(p*count*10+.5),voucherCost=n}
+   local ran,reply,after,paid=withCommit(T,function(s)return receipt(s,'specialmall.buyDailyGift',start)end,
+    function(s,c,entry)
+     paidProgress(T,s,order,c)
+     entry.actualPrice=0;entry.voucherCost=n;entry.vipExperience=order.amount
+    end,dailyBuy,args,...)
+   if not ran then return fail(reply)end
+   if not paid and reply and reply.err=='ok'then return fail('礼包未结算，未扣航海币')end
+   if not paid then return reply,after end
+   return reply,function()if after then after()end;sync(T,order.amount)end
+  end
+ end
+ local freeDaily=rawget(T.handlers,'specialmall.getFreeDailyGift')
+ if freeDaily then
+  T.handlers['specialmall.getFreeDailyGift']=function(args,...)
+   local id=tonumber(E.arg(args,2))
+   local ok,config=pcall(row,'Special_mall_gift_day',id)
+   if not ok then return fail(config)end
+   if (tonumber(config.price)or 0)>0 then return fail('该礼包需要消耗航海币购买')end
+   return freeDaily(args,...)
+  end
+ end
+ -- The current fixture exposes neither a live month-fund SKU nor an
+ -- applicable activity row. Keep distinct from the native month card.
+ local function fundClosed()return fail('本期离线月度基金未上架，未扣航海币')end
+ for _,key in ipairs({'monthlyfund.buy','monthlyfund.activate','monthlyfund.buyGift'})do T.handlers[key]=fundClosed end
+ if MonthFundCtrl then
+  MonthFundCtrl.onIAP=function()show('本期离线月度基金未上架')end
+ end
+ if rawget(T.handlers,'festivalcarnival.buySingle')then
+  T.handlers['festivalcarnival.buySingle']=function()return fail('旧节日直购已下架')end
+ end
+end
+
 local function grantNotice(T,rpc)
  local prior=assert(rawget(T.handlers,rpc))
  T.handlers[rpc]=function(...)
@@ -519,6 +952,6 @@ function M.install(T)
  for _,name in ipairs({'timelimitgift.buyGift','timelimitgift.fetchGift','pay.buyGoods','charge.buyGoods'})do legacyHandler(T,name,'limited')end
  for _,name in ipairs({'activityplan.buyGift','activityplan.fetchGift'})do legacyHandler(T,name,'plan')end
  legacyHandler(T,'weekcard.buy','week')
- bindSign(T);bindRecharge(T);installViews(T)
+ bindSign(T);bindRecharge(T);installViews(T);bindPaidEdges(T)
 end
 return M
