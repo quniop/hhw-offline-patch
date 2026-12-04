@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "version": "20261204-145143-80fa7d1a451f",
+  "version": "20261204-145330-80fa7d1a451f",
   "bundle_sha256": "80fa7d1a451fbd5c929961bedde037919ae2220a3a278907af503fac744b3cd3",
   "source_commit": "8e657e2",
-  "generated_at": "2026-12-04 14:51:43 +0800",
+  "generated_at": "2026-12-04 14:53:30 +0800",
   "files": [
     {
       "name": "boot.lua",
