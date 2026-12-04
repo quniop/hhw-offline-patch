@@ -1,15 +1,15 @@
 {
   "schema": 1,
-  "version": "20261204-193943-735d316eca61",
-  "bundle_sha256": "735d316eca619aa867da8ea71991ced453e81c229949c3e56ac82880975408ec",
-  "source_commit": "4d757f2",
-  "generated_at": "2026-12-04 19:39:43 +0800",
+  "version": "20261204-200904-b4f31d9ee9fd",
+  "bundle_sha256": "b4f31d9ee9fd127a76d8f03d7e92acf78bb6b289f2d3525713bd275fb6813057",
+  "source_commit": "5076bd1",
+  "generated_at": "2026-12-04 20:09:04 +0800",
   "files": [
     {
       "name": "boot.lua",
       "path": "patch/boot.lua",
-      "bytes": 236960,
-      "sha256": "7554b8a641377b9238cf41294fb5becede6015e1526ee7e4c0465b0f8b30910c"
+      "bytes": 241915,
+      "sha256": "5dd5c4d753037b22b7e9c89fc821b88dfcaaaf239837850e65b55c206980d092"
     },
     {
       "name": "data_drop.lua",

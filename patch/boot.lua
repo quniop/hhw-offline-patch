@@ -142,19 +142,110 @@ wrap('script/module/copy/battleMonster',function(mod)
   local m=_G.battleMonster or mod
   local real=m and m.create
   if type(real)~='function'then return end
+  local function attachSweepButton(layer,baseId,netInfo,difficulty)
+    local ok,err=pcall(function()
+      if not layer then plog('SWEEP_SKIP no layer') return end
+      local d=tonumber(difficulty)or 1
+      local bid=tonumber(baseId)or 0
+      local info=netInfo and netInfo.va_copy_info and netInfo.va_copy_info.baselv_info
+      local binfo=info and info[tostring(bid)] and info[tostring(bid)][tostring(d)]
+      local status=tonumber(binfo and binfo.status)or 0
+      local score=tonumber(binfo and binfo.score)or 0
+      if status<3 or score<3 then plog('SWEEP_SKIP not3star st='..status..' sc='..score) return end
+      local copyId=tonumber(netInfo and netInfo.copy_id)
+      if not copyId then
+        local row=dbRow('DB_Stronghold',bid)
+        copyId=tonumber(row and row.copy_id)or 1
+      end
+      local function getW(name,cls)
+        if g_fnGetWidgetByName then
+          local o1,w1=pcall(g_fnGetWidgetByName,layer,name,cls)
+          if o1 and w1 then return w1 end
+          local o2,w2=pcall(g_fnGetWidgetByName,layer,name)
+          if o2 and w2 then return w2 end
+        end
+        local o3,w3=pcall(function() return layer[name] end)
+        if o3 and w3 then return w3 end
+        return nil
+      end
+      local btn1=getW('BTN_ATTACK1','Button')
+      local btn10=getW('BTN_ATTACK101','Button')
+      if not btn1 then
+        plog('SWEEP_ATTACH no btn1 type='..tostring(tolua and tolua.type and tolua.type(layer) or type(layer)))
+        return
+      end
+      local sweepBtn=btn10 or btn1:clone()
+      if not sweepBtn then plog('SWEEP_ATTACH no sweepBtn') return end
+      local p1=btn1:getParent()
+      local function applyNow()
+        local x1,y1=btn1:getPosition()
+        local x2=sweepBtn:getPositionX()
+        if not btn10 then
+          sweepBtn:setName('BTN_LOCAL_SWEEP_5')
+          if not p1 then return end
+          if not p1:getChildByName('BTN_LOCAL_SWEEP_5') then p1:addChild(sweepBtn) end
+        end
+        local mid=(math.abs((x2 or x1)-x1)>=180) and ((x1+x2)*0.5) or x1
+        sweepBtn:setPosition(ccp(mid-125,y1))
+        btn1:setPosition(ccp(mid+125,y1))
+        sweepBtn:setVisible(true)
+        sweepBtn:setEnabled(true)
+        sweepBtn:setTouchEnabled(true)
+        if sweepBtn.setBright then pcall(function() sweepBtn:setBright(true) end) end
+        if sweepBtn.setOpacity then pcall(function() sweepBtn:setOpacity(255) end) end
+        if sweepBtn.setScale then pcall(function() sweepBtn:setScale(1) end) end
+        local tfd=getW('TFD_ATTACK101','Label')
+        if tfd and tfd.setText then
+          pcall(function() tfd:setVisible(true); tfd:setText('扫荡5次') end)
+        elseif UIHelper and UIHelper.titleShadow then
+          pcall(UIHelper.titleShadow,sweepBtn,'扫荡5次')
+        elseif sweepBtn.setTitleText then
+          pcall(function() sweepBtn:setTitleText('扫荡5次') end)
+        end
+        sweepBtn:addTouchEventListener(function(_,eventType)
+          if eventType~=TOUCH_EVENT_ENDED then return end
+          if AudioHelper and AudioHelper.playCommonEffect then pcall(AudioHelper.playCommonEffect) end
+          local params=Network.argsHandlerOfTable({copyId,bid,d,5})
+          Network.rpc(function(_,dictData)
+            if not dictData then return end
+            if dictData.err=='ok' and type(dictData.ret)=='table' then
+              local rw=dictData.ret.reward or {}
+              local exp=tostring(rw.exp or '0')
+              local silver=tostring(rw.silver or '0')
+              local itemCnt=type(rw.item)=='table' and #rw.item or 0
+              local msg=string.format('扫荡5次完成：经验+%s 贝里+%s 掉落%d种',exp,silver,itemCnt)
+              if ShowNotice and ShowNotice.showShellInfo then ShowNotice.showShellInfo(msg) end
+            else
+              local msg=dictData.notice or (dictData.err=='execution' and '体力不足' or '扫荡失败')
+              if ShowNotice and ShowNotice.showShellInfo then ShowNotice.showShellInfo(tostring(msg)) end
+            end
+          end,'ncopy.sweep','ncopy.sweep',params,true)
+        end)
+      end
+      applyNow()
+      if performWithDelayFrame then
+        pcall(performWithDelayFrame,layer,function() pcall(applyNow) end,2)
+      end
+    end)
+    if not ok then plog('SWEEP_ERR '..tostring(err)) end
+  end
   m.create=function(baseId,netInfo,difficulty)
     local get=DB_Stronghold.getDataById
     local row=get(tonumber(baseId))
+    local result
     if GuideModel and GuideModel.getIsSkipGuide()=='skip'and tonumber(difficulty)==1 and row.npc_army_num_simple~=nil then
       local normal={}
       for _,key in ipairs(DB_Stronghold.keys)do if key~='npc_army_num_simple'then normal[key]=row[key]end end
       DB_Stronghold.getDataById=function(id)if tonumber(id)==tonumber(baseId)then return normal end return get(id)end
-      local ok,result=pcall(real,baseId,netInfo,difficulty)
+      local ok,res=pcall(real,baseId,netInfo,difficulty)
       DB_Stronghold.getDataById=get
-      if not ok then error(result)end
-      return result
+      if not ok then error(res)end
+      result=res
+    else
+      result=real(baseId,netInfo,difficulty)
     end
-    return real(baseId,netInfo,difficulty)
+    attachSweepButton(result,baseId,netInfo,difficulty)
+    return result
   end
 end)
 
@@ -1427,12 +1518,13 @@ wrap('original/transport',function(T)
         return {err='execution',ret='execution',notice='体力不足'}
       end
       local curLv2=tonumber(u0.level) or 1
-      local base=buildReward(cfg,suf,curLv2)
-      local exp=(tonumber(base.exp) or 0)*count
-      local silver=(tonumber(base.silver) or 0)*count
+      local exp,silver=0,0
       local tally,tids={},{}
       for _=1,count do
-        for _,it in ipairs(base.item) do
+        local one=buildReward(cfg,suf,curLv2)
+        exp=exp+(tonumber(one.exp) or 0)
+        silver=silver+(tonumber(one.silver) or 0)
+        for _,it in ipairs(one.item) do
           local k=it.item_id
           if not tally[k] then tally[k]=0;tids[#tids+1]=k end
           tally[k]=tally[k]+(tonumber(it.item_num) or 1)
@@ -1449,30 +1541,44 @@ wrap('original/transport',function(T)
         tostring(copyId),tostring(baseId),tostring(hard),tostring(count),totalEnergy,exp,silver,#items))
 
       pcall(function()
-        local s=T.state
+        local E=require('original/economy')
+        local X=require('original/exchanges')
+        local s=E.copy(T.state)
         local u=s.responses['user.getUser'].ret
         if totalEnergy>0 then u.execution=tostring(math.max(0,(tonumber(u.execution) or 0)-totalEnergy)) end
         if silver>0 then u.silver_num=tostring((tonumber(u.silver_num) or 0)+silver) end
-        local X=require('original/exchanges')
         local changes={}
         for _,it in ipairs(items) do
           X.apply(s,{{7,tonumber(it.item_id),tonumber(it.item_num)}},1,changes)
         end
-        T.save()
-        if next(changes) then T.queueBagPush(changes) end
+        E.commit(T,s,changes)
       end)
 
       pcall(addExp,T,exp)
-      if copyId and baseId then pcall(recordClear,T,copyId,baseId,3) end
+      if copyId and baseId then pcall(recordClear,T,copyId,baseId,3,hard) end
 
       return {err='ok',ret={
         err='ok', appraisal='SSS', getscore='3', cd='0',
         sweepcd='0', sweep_cd='0', clear_sweep_num='0', sweep_num=tostring(count),
-        cost_energy='5', sweep_times=tostring(count),
+        cost_energy=tostring(unitEnergy), sweep_times=tostring(count),
         reward={exp=tostring(exp),silver=tostring(silver),soul='0',item=items,hero={}},
         extra_reward={}, totalDamage='0', hunter='0',
         newcopyorbase={copy_id=tostring(copyId),baseid=tostring(baseId),star='3'},
-      }}
+      }},function()
+        pcall(function()
+          local X=require('original/exchanges')
+          X.sync(T,true)
+          local saved=T.responses['user.getUser'].ret
+          local live=UserModel and UserModel.getUserInfo and UserModel.getUserInfo()
+          if live and saved then
+            live.execution=saved.execution
+            live.silver_num=saved.silver_num
+            live.level=saved.level
+            live.exp_num=saved.exp_num
+          end
+          if updateInfoBar then updateInfoBar() end
+        end)
+      end
     end
 
     -- 精英/噩梦/觉醒的"列表类"读接口：抓包数据缺 va_copy_info，补安全结构
