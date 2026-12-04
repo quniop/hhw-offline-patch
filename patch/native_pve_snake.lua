@@ -12,7 +12,7 @@ function M.install(T,dependencies)
  local function snake(state)
   -- Existing user-authored zzSnake remains the authoritative progress, not old captured lv27.
   local prior=tonumber(state.nativeSnakeHpScale)or 1
-  if not state.zzSnake then
+  if type(state.zzSnake)~='table'or not tonumber(state.zzSnake.level)or not tonumber(state.zzSnake.kills)or not tonumber(state.zzSnake.hp)then
    state.zzSnake={level=1,kills=0,hp=hp(MainCopyModel.getSnakeBaseHp())}
   elseif prior~=scale then
    state.zzSnake.hp=hp(num(state.zzSnake.hp)/prior)

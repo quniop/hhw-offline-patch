@@ -3106,8 +3106,13 @@ local SWITCH_NEED_LV={[3]=3,[4]=38,[5]=1,[6]=18,[7]=999,[8]=14,[9]=23,[10]=40,[1
     -- ===== 神秘空岛：掷骰子走格子（结构来自抓包 airlandexplore.getUserInfo）=====
     local function airlandState(T)
       local st=T.state
-      st.zzAirland=st.zzAirland or {round=1,cell=1,dice=5,shells=0,cells={}}
+      if type(st.zzAirland)~='table' or not tonumber(st.zzAirland.round) or not tonumber(st.zzAirland.cell) then
+        st.zzAirland={round=1,cell=1,dice=5,shells=0,mileage=0,cells={}}
+      end
       local a=st.zzAirland
+      a.dice=tonumber(a.dice) or 5
+      a.shells=tonumber(a.shells) or 0
+      a.mileage=tonumber(a.mileage) or 0
       a.cells=a.cells or {}
       return a
     end
@@ -3120,10 +3125,11 @@ local SWITCH_NEED_LV={[3]=3,[4]=38,[5]=1,[6]=18,[7]=999,[8]=14,[9]=23,[10]=40,[1
         basic={
           round_no=tostring(a.round), cell_no=tostring(a.cell),
           dice_cnt=tostring(a.dice), dice_buy_cnt='0',
-          lucky_dice_buy_cnt='0', rank='0',
+          lucky_dice_cnt='0', lucky_dice_buy_cnt='0',
+          mileage=tostring(a.mileage), rank='0',
         },
         cells=cells,
-        round_reward={['1']='1'},
+        round_reward={['1']='0'},
         buy_item={},
       }}
     end

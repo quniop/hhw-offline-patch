@@ -44,5 +44,38 @@ function M.install(T)
  for key in pairs(types)do refresh(key)end
  local prior=rawget(T.handlers,'topupfund2.getTopupFundInfo')
  if prior then T.handlers['topupfund2.getTopupFundInfo']=function(...)refresh('topupFund2');return prior(...)end end
+ pcall(require,'script/module/BountyOrder/BountyOrderDBUtil')
+ if BountyOrderDBUtil and BountyOrderDBUtil.getConfig then
+  local origGet=BountyOrderDBUtil.getConfig
+  local cached
+  BountyOrderDBUtil.getConfig=function()
+   local ok,res=pcall(origGet)
+   if ok and res then return res end
+   local s,e=M.window('month',os.time())
+   if cached and cached.start_time==s and cached.end_time==e+1 then return cached end
+   require('db/DB_Bounty_order')
+   local first=DB_Bounty_order.getDataById(1)
+   local last=DB_Bounty_order.getDataById(DB_Bounty_order.getTotalNumber())
+   cached={
+    server_time=last.server_time or first.server_time,
+    start_time=s,end_time=e+1,
+    lv_exp=last.lv_exp or first.lv_exp,
+    count_downtime=last.count_downtime or first.count_downtime,
+    buy_exp=last.buy_exp or first.buy_exp,
+    reward=last.reward or first.reward,
+    premium_award=last.premium_award or first.premium_award,
+    display_effects=last.display_effects or first.display_effects,
+   }
+   local resp=T.responses and T.responses['bountyorder.getInfo']
+   if resp and type(resp.ret)=='table'and tonumber(resp.ret.round_start)~=s then
+    resp.ret.round_start=tostring(s)
+   end
+   local m=BountyOrderModel and BountyOrderModel.getData and BountyOrderModel.getData()
+   if m and tonumber(m.round_start)~=s and BountyOrderModel.resetData then
+    BountyOrderModel.resetData(s)
+   end
+   return cached
+  end
+ end
 end
 return M

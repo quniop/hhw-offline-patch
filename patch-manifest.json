@@ -1,15 +1,15 @@
 {
   "schema": 1,
-  "version": "20261204-141453-e0778b1ac6fe",
-  "bundle_sha256": "e0778b1ac6fefd32f2ef5585d05c95cc8463e0fcd7dd48bbe9a3cf3001cc938d",
-  "source_commit": "95d9720",
-  "generated_at": "2026-12-04 14:14:53 +0800",
+  "version": "20261204-143529-1480dc65a7df",
+  "bundle_sha256": "1480dc65a7df1e5a701d0977a623952e296fe4fdb05ea47828ec2f95d184a5ea",
+  "source_commit": "d984fb6",
+  "generated_at": "2026-12-04 14:35:29 +0800",
   "files": [
     {
       "name": "boot.lua",
       "path": "patch/boot.lua",
-      "bytes": 231946,
-      "sha256": "fdc11fc843f31e380120b07f220615ebb58b2ea9bec5d7fdb7e48d7be2349425"
+      "bytes": 232239,
+      "sha256": "e9a7374ddca0bc68be7b3fa55e8e08803642acbc657d415231ce1c766b2c932e"
     },
     {
       "name": "data_drop.lua",
@@ -32,14 +32,14 @@
     {
       "name": "native_event_cycle.lua",
       "path": "patch/native_event_cycle.lua",
-      "bytes": 2008,
-      "sha256": "63b57abca91edfc14e5ef59c65f6270bb1a598c162302930a1db687bbda4c91d"
+      "bytes": 3419,
+      "sha256": "0ffdabc7ea553690f32c442fd0e08155ce6c01c591c0e6e7b657e0cbaeca823f"
     },
     {
       "name": "native_pve_snake.lua",
       "path": "patch/native_pve_snake.lua",
-      "bytes": 6308,
-      "sha256": "bfe32fc01428cc5ac0a3c7b78d30a54d44a0d6e5a69cba61d4d7c97b5720c8ae"
+      "bytes": 6423,
+      "sha256": "5362c1a05496e71acb555ef0d9590e6f65000720ba9654fe156432e841f0bfd4"
     },
     {
       "name": "native_pve_tower.lua",
