@@ -953,5 +953,13 @@ function M.install(T)
  for _,name in ipairs({'activityplan.buyGift','activityplan.fetchGift'})do legacyHandler(T,name,'plan')end
  legacyHandler(T,'weekcard.buy','week')
  bindSign(T);bindRecharge(T);installViews(T);bindPaidEdges(T)
+ if not T.state.localStarterVoucher500 then
+  pcall(function()
+   local s=E.copy(T.state)
+   M.grant(s,500,{})
+   s.localStarterVoucher500=true
+   E.commit(T,s)
+  end)
+ end
 end
 return M
