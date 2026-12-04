@@ -5,6 +5,50 @@ local function isDbg() if _DBG_FLAG==nil then local f=io.open(wpath()..'zz-debug
 local function plog(m) local f=io.open(wpath()..'patch-boot.log','a') if f then f:write(os.date('%H:%M:%S')..' '..tostring(m)..'\n');f:close() end end
 local function rlog(m) if not isDbg() then return end local f=io.open(wpath()..'rpc-log.txt','a') if f then f:write(os.date('%H:%M:%S')..' '..tostring(m)..'\n');f:close() end end
 
+-- 一次性重置回 1 级初始档（保留开局红卡影子选择包 20018 + 首次进主城自动发放 500 航海币）
+pcall(function()
+  local wp=wpath()
+  local marker=wp..'local-reset-20261204-lv1.done'
+  local mf=io.open(marker,'rb')
+  if mf then mf:close(); return end
+  local seedFile=wp..'fknipirate/Resources/patch/seed_lv1_reset.lua'
+  local sf=io.open(seedFile,'rb')
+  if not sf then
+    plog('LOCAL_RESET_20261204_LV1 skip: seed_lv1_reset.lua missing')
+    return
+  end
+  sf:close()
+  local okLoad,raw=pcall(dofile,seedFile)
+  if not okLoad or type(raw)~='string' or #raw<10000 then
+    plog('LOCAL_RESET_20261204_LV1 skip: seed load fail')
+    return
+  end
+  local cjson=require('cjson')
+  local okDec,st=pcall(cjson.decode,raw)
+  if not okDec or type(st)~='table' or type(st.responses)~='table' then
+    plog('LOCAL_RESET_20261204_LV1 skip: seed decode fail')
+    return
+  end
+  local old=io.open(wp..'original-state.json','rb')
+  if old then
+    local oldData=old:read('*a'); old:close()
+    if oldData and #oldData>0 then
+      local bak=io.open(wp..'original-state.pre-reset-20261204.json','wb')
+      if bak then bak:write(oldData); bak:close() end
+    end
+  end
+  os.remove(wp..'original-state.json.tmp')
+  os.remove(wp..'original-state.json.bak')
+  os.remove(wp..'original-state.json.tmp.work')
+  local out=io.open(wp..'original-state.json','wb')
+  if not out then return end
+  out:write(raw); out:close()
+  local done=io.open(marker,'wb')
+  if done then done:write('ok\n'); done:close() end
+  plog('LOCAL_RESET_20261204_LV1 ok bytes='..tostring(#raw))
+  if _G.ORIGINAL_LOG then pcall(_G.ORIGINAL_LOG,'LOCAL_RESET_20261204_LV1 ok bytes='..tostring(#raw)) end
+end)
+
 local function argN(args,i,d)
   if type(args)=='table' and args.plain then
     local v=args[i]

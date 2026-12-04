@@ -1,15 +1,15 @@
 {
   "schema": 1,
-  "version": "20261204-185853-3638fb7f1cb8",
-  "bundle_sha256": "3638fb7f1cb8df152c14c59ffba40de78bf61dd1b9a447ae809fabaef9852658",
-  "source_commit": "544a7aa",
-  "generated_at": "2026-12-04 18:58:53 +0800",
+  "version": "20261204-190704-679ae798b420",
+  "bundle_sha256": "679ae798b4201da642cdfa550a75525d1d279f1c974638a18bc4a60285c963db",
+  "source_commit": "ae25320",
+  "generated_at": "2026-12-04 19:07:04 +0800",
   "files": [
     {
       "name": "boot.lua",
       "path": "patch/boot.lua",
-      "bytes": 234852,
-      "sha256": "00ca3691ff7b8b3ae07a5d31f6ed25a1bfa61a189a2fb723500925deede8e30f"
+      "bytes": 236543,
+      "sha256": "5781a5116fbb008f87d394a1203f36b34f6f5969a9585e2309e267806ed665f3"
     },
     {
       "name": "data_drop.lua",
@@ -76,6 +76,12 @@
       "path": "patch/pve_balance.lua",
       "bytes": 1972,
       "sha256": "1004033a745752be203069fecf8da620e7d408ffa98e63d348870332594c543a"
+    },
+    {
+      "name": "seed_lv1_reset.lua",
+      "path": "patch/seed_lv1_reset.lua",
+      "bytes": 473220,
+      "sha256": "0f5fe42707d26f7aa2eb489cb36ccd1fc6c591a17d17862e867166291de6fe96"
     }
   ]
 }
