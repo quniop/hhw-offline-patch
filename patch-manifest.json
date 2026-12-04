@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "version": "20261204-144554-6c5537382386",
-  "bundle_sha256": "6c55373823864b4295adc11df7e287bf5cfe161fe54f408ac78e8f19c7afd8e5",
+  "version": "20261204-145143-80fa7d1a451f",
+  "bundle_sha256": "80fa7d1a451fbd5c929961bedde037919ae2220a3a278907af503fac744b3cd3",
   "source_commit": "8e657e2",
-  "generated_at": "2026-12-04 14:45:54 +0800",
+  "generated_at": "2026-12-04 14:51:43 +0800",
   "files": [
     {
       "name": "boot.lua",
@@ -20,8 +20,8 @@
     {
       "name": "native_arena_ladder.lua",
       "path": "patch/native_arena_ladder.lua",
-      "bytes": 16235,
-      "sha256": "71cf086c1c67a42d87d28cf3ee331aa58364ffa76fbaded757f987ba1e2a6960"
+      "bytes": 15895,
+      "sha256": "d73c138ad4a6ee8e0bb9d39707c489bc621d7803033e96865fba314847d40533"
     },
     {
       "name": "native_arena_loadout.lua",
@@ -32,32 +32,32 @@
     {
       "name": "native_event_cycle.lua",
       "path": "patch/native_event_cycle.lua",
-      "bytes": 3419,
-      "sha256": "0ffdabc7ea553690f32c442fd0e08155ce6c01c591c0e6e7b657e0cbaeca823f"
+      "bytes": 3418,
+      "sha256": "1ee8b556b3e4d0fe8a34b02c0bd878d2fb8b59ce46b42d5faca8654267739b61"
     },
     {
       "name": "native_pve_snake.lua",
       "path": "patch/native_pve_snake.lua",
-      "bytes": 6423,
-      "sha256": "5362c1a05496e71acb555ef0d9590e6f65000720ba9654fe156432e841f0bfd4"
+      "bytes": 6332,
+      "sha256": "edf47971ec5f6934fddadfe531a557f5bc8be012db3a72af6de8eb7ab8e04993"
     },
     {
       "name": "native_pve_tower.lua",
       "path": "patch/native_pve_tower.lua",
-      "bytes": 8043,
-      "sha256": "61b92b298b8459b5d71c30914a5321de0fe6df89f08be98f4f62f60391e43741"
+      "bytes": 7908,
+      "sha256": "99b3d8429b03ea64926c981ab6d258abdb54025977a85e9520239e128c15230e"
     },
     {
       "name": "native_recovery_rules.lua",
       "path": "patch/native_recovery_rules.lua",
-      "bytes": 9697,
-      "sha256": "b6d61fbeae8788c3385a6f4b50ba29d3d10cd8b476c4d3dc358805981de829a6"
+      "bytes": 9583,
+      "sha256": "c736f9f8889a2837a882eb60aa3ad109699c348c444e2cb6c2d6a6ab43ba921d"
     },
     {
       "name": "native_vitality.lua",
       "path": "patch/native_vitality.lua",
-      "bytes": 4418,
-      "sha256": "fe204dcabb67ec595cbb9998e1bbbb7edcb92446e8c2eb0aee898a9a004a9736"
+      "bytes": 4300,
+      "sha256": "f7ae3b52cdc6d0b957bb8e1c2f53ae524bea7df4806c78b52adbfb370eb744ac"
     },
     {
       "name": "native_voucher_economy.lua",
@@ -74,8 +74,8 @@
     {
       "name": "pve_balance.lua",
       "path": "patch/pve_balance.lua",
-      "bytes": 1973,
-      "sha256": "a075d07c3ed9919e0a3c71523ec520baf64309024c13335730cab1b4bc91ea7a"
+      "bytes": 1972,
+      "sha256": "1004033a745752be203069fecf8da620e7d408ffa98e63d348870332594c543a"
     }
   ]
 }
