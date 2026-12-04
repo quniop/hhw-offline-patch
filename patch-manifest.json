@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "version": "20261204-141232-911123811db7",
-  "bundle_sha256": "911123811db7ce7582e7a1fe00cb12264d95d3ce88996fce2470b4a1eaf40158",
-  "source_commit": "0189e06",
-  "generated_at": "2026-12-04 14:12:32 +0800",
+  "version": "20261204-141453-e0778b1ac6fe",
+  "bundle_sha256": "e0778b1ac6fefd32f2ef5585d05c95cc8463e0fcd7dd48bbe9a3cf3001cc938d",
+  "source_commit": "95d9720",
+  "generated_at": "2026-12-04 14:14:53 +0800",
   "files": [
     {
       "name": "boot.lua",
@@ -56,8 +56,8 @@
     {
       "name": "native_vitality.lua",
       "path": "patch/native_vitality.lua",
-      "bytes": 4392,
-      "sha256": "2288996c33df4e569f168cc30aa98eda90f3c93542e28f8df6060173e41d4c48"
+      "bytes": 4418,
+      "sha256": "fe204dcabb67ec595cbb9998e1bbbb7edcb92446e8c2eb0aee898a9a004a9736"
     },
     {
       "name": "native_voucher_economy.lua",

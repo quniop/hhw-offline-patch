@@ -45,8 +45,8 @@ function M.install(T)
   if name=='fnStaminaNumberChange'then onStamina=i;break end
  end
  local function sync(u,ui)
-  local live=User.getUserInfo()
-  if type(live)~='table'or live.execution==nil then return end
+  local okLive,live=pcall(User.getUserInfo)
+  if not okLive or type(live)~='table'or live.execution==nil then return end
   local before=tonumber(live.stamina)
   for _,spec in ipairs(fields)do
    local value,stamp=tonumber(u[spec[1]]),tonumber(u[spec[2]])
